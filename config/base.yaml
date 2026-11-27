@@ -1,0 +1,50 @@
+# Base Configuration for DualCam AI
+application:
+  name: "DualCam AI"
+  version: "1.1.0"
+  debug: false
+  api_host: "127.0.0.1"
+  api_port: 8000
+  websocket_path: "/ws/stream"
+
+camera:
+  dual_mode: true
+  width: 1280
+  height: 720
+  fps: 30
+  frame_buffer_size: 2
+  auto_reconnect: true
+  reconnect_delay_seconds: 2.0
+  reconnect_max_attempts: 10
+  cameras:
+    camera_0:
+      id: "cam_0"
+      name: "Primary Camera (User / Direct)"
+      role: "primary"
+      index: 0
+      device_path: "/dev/video0"
+    camera_1:
+      id: "cam_1"
+      name: "Secondary Camera (Overview / Angled)"
+      role: "secondary"
+      index: 1
+      device_path: "/dev/video2"
+
+inference:
+  batch_size: 1
+  input_width: 224
+  input_height: 224
+  confidence_threshold: 0.65
+  classes:
+    - "neutral"
+    - "happy"
+    - "sad"
+    - "surprise"
+    - "fear"
+    - "disgust"
+    - "anger"
+
+analytics:
+  aggregation_window_seconds: 10
+  history_retention_days: 7
+  db_path: "backend/dualcam.db"

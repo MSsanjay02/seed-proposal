@@ -1,0 +1,8 @@
+-r base.txt
+
+# Windows-specific dependencies
+# OpenCV with DirectShow and MSMF support for Windows
+opencv-python>=4.9.0.80
+
+# Baseline ONNX Runtime for CPU inference
+onnxruntime>=1.18.0

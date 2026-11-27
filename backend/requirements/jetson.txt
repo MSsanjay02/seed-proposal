@@ -1,0 +1,9 @@
+-r base.txt
+
+# Ubuntu Jetson-specific dependencies
+# Note: On Jetson Orin Nano, OpenCV with GStreamer and V4L2 is typically provided
+# via NVIDIA JetPack system packages or built from source.
+# ONNX Runtime and PyCUDA/TensorRT are provided via NVIDIA Jetson wheels.
+# Do NOT install standard x86 CUDA wheels here.
+opencv-python>=4.9.0.80
+# onnxruntime-gpu or jetson-compatible onnxruntime installed via Jetson repository

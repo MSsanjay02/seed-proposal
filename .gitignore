@@ -1,0 +1,79 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# TensorRT and Large Engines (Never commit engine files or large binary weights)
+*.engine
+*.plan
+*.trt
+*.onnx
+*.task
+models/*.onnx
+models/*.engine
+models/*.plan
+models/*.task
+
+# Local database
+*.db
+*.sqlite
+*.sqlite3
+backend/dualcam.db
+
+# Recordings and captures
+recordings/
+*.mp4
+*.avi
+*.mkv
+captures/
+temp_test_captures/
+
+# Logs and system
+*.log
+.system_generated/
+logs/
+
+# Secrets and environment configs
+.env
+.env.local
+.env.production
+.env.development
+
+# IDE and OS artifacts
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

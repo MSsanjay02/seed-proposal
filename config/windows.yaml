@@ -1,0 +1,22 @@
+# Windows Environment Configuration
+platform:
+  name: "windows"
+  environment: "development"
+  os: "Windows"
+
+camera:
+  backend: "opencv"
+  capture_api: "dshow"   # DirectShow ('dshow') or Media Foundation ('msmf') or 'auto'
+  cameras:
+    camera_0:
+      index: 0
+    camera_1:
+      index: 1
+
+inference:
+  backend: "onnx"
+  device: "cpu"          # Baseline CPU inference for Windows dev
+  execution_provider: "CPUExecutionProvider"
+
+monitoring:
+  adapter: "windows"

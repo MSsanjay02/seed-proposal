@@ -1,0 +1,16 @@
+[Unit]
+Description=DualCam AI - Frontend Production Service
+After=network.target dualcam-backend.service
+
+[Service]
+Type=simple
+User=jetson
+WorkingDirectory=/opt/dualcam-ai/frontend
+ExecStart=/usr/bin/npm run preview -- --host 0.0.0.0 --port 3000
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

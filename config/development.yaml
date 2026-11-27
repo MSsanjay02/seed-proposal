@@ -1,0 +1,7 @@
+# Development overrides
+application:
+  debug: true
+  log_level: "DEBUG"
+
+monitoring:
+  interval_seconds: 2.0

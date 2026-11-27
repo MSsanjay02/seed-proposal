@@ -1,0 +1,7 @@
+# Production overrides
+application:
+  debug: false
+  log_level: "INFO"
+
+monitoring:
+  interval_seconds: 5.0
