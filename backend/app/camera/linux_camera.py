@@ -174,6 +174,24 @@ class LinuxCameraAdapter(CameraInterface):
             with self._lock:
                 self._latest_frame = frame_data
 
+    def set_client_frame(self, frame_bgr: np.ndarray) -> None:
+        """Allows browser clients (e.g. Vercel frontend) to push live client-side frames."""
+        now = time.time()
+        h, w = frame_bgr.shape[:2]
+        self._frame_counter += 1
+        self._status = CameraStatus.CONNECTED
+        with self._lock:
+            self._latest_frame = FrameData(
+                camera_id=self.camera_id,
+                frame_id=self._frame_counter,
+                timestamp=now,
+                image=frame_bgr,
+                width=w,
+                height=h,
+                fps=30.0,
+                is_valid=True,
+            )
+
     def read_frame(self) -> FrameData:
         with self._lock:
             if self._latest_frame is not None:

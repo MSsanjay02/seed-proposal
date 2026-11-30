@@ -17,6 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from pydantic import BaseModel
 import psutil
+import cv2
+import numpy as np
 
 # Suppress benign Windows asyncio Proactor disconnect reset errors (WinError 10054)
 if sys.platform == "win32":

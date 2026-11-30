@@ -49,7 +49,7 @@ class FaceDetector:
     def __init__(
         self,
         model_path: str = None,
-        score_threshold: float = 0.55,
+        score_threshold: float = 0.42,
         nms_threshold: float = 0.35,
         detect_width: int = 480,
         detect_height: int = 270,

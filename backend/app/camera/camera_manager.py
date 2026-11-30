@@ -50,6 +50,10 @@ class MirrorCameraAdapter(CameraInterface):
     def get_status(self) -> CameraStatus:
         return self.parent.get_status()
 
+    def set_client_frame(self, frame_bgr: np.ndarray) -> None:
+        if hasattr(self.parent, "set_client_frame"):
+            self.parent.set_client_frame(frame_bgr)
+
     def reconnect(self) -> bool:
         return self.parent.reconnect()
 
