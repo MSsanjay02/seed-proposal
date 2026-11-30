@@ -11,7 +11,7 @@ camera:
     camera_0:
       index: 0
     camera_1:
-      index: 1
+      index: 3
 
 inference:
   backend: "onnx"

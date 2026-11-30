@@ -56,13 +56,24 @@ class SyntheticCameraAdapter(CameraInterface):
 
             self._status = CameraStatus.CONNECTED
             self._stop_event.clear()
+            self._last_successful_read = time.time()
+            init_img = self._render_synthetic_face(0.0)
+            self._latest_frame = FrameData(
+                camera_id=self.camera_id,
+                frame_id=1,
+                timestamp=self._last_successful_read,
+                image=init_img,
+                width=self.width,
+                height=self.height,
+                fps=float(self.target_fps),
+                is_valid=True,
+            )
             self._worker_thread = threading.Thread(
                 target=self._generation_worker,
                 name=f"SyntheticWorker-{self.camera_id}",
                 daemon=True,
             )
             self._worker_thread.start()
-            self._last_successful_read = time.time()
             return True
 
     def set_client_frame(self, frame_bgr: np.ndarray) -> None:

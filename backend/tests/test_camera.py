@@ -45,3 +45,26 @@ def test_camera_manager_initialization():
     metrics = manager.get_metrics()
     assert "cam_0" in metrics
     assert "cam_1" in metrics
+
+
+def test_mirror_camera_adapter():
+    from backend.app.camera.camera_manager import MirrorCameraAdapter
+    from backend.app.camera.synthetic_camera import SyntheticCameraAdapter
+
+    parent = SyntheticCameraAdapter(camera_id="cam_0")
+    parent.connect()
+    mirror = MirrorCameraAdapter(camera_id="cam_1", parent_adapter=parent)
+
+    assert mirror.connect() is True
+    assert mirror.get_status() == CameraStatus.CONNECTED
+
+    frame = mirror.read_frame()
+    assert frame.camera_id == "cam_1"
+    assert frame.is_valid is True
+    assert frame.image is not None
+
+    metrics = mirror.get_metrics()
+    assert metrics["is_mirror"] is True
+    assert metrics["camera_id"] == "cam_1"
+
+    parent.release()

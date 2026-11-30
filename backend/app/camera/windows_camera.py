@@ -84,12 +84,6 @@ class WindowsCameraAdapter(CameraInterface):
                 backend = self._get_cv_backend()
                 cap = cv2.VideoCapture(self.index, backend)
 
-                if not cap.isOpened() and backend != cv2.CAP_ANY:
-                    logger.warning(
-                        f"[{self.camera_id}] Backend {self.api_preference} failed to open index {self.index}. Trying fallback..."
-                    )
-                    cap = cv2.VideoCapture(self.index, cv2.CAP_ANY)
-
                 if not cap.isOpened():
                     self._status = CameraStatus.ERROR
                     self._error_message = f"Failed to open video capture device at index {self.index}"
@@ -123,6 +117,19 @@ class WindowsCameraAdapter(CameraInterface):
                 self._status = CameraStatus.CONNECTED
                 self._error_message = None
                 self._last_successful_read = time.time()
+
+                # Seed initial frame immediately so read_frame() is valid with zero latency
+                self._latest_frame = FrameData(
+                    camera_id=self.camera_id,
+                    frame_id=1,
+                    timestamp=self._last_successful_read,
+                    image=test_frame,
+                    width=test_frame.shape[1],
+                    height=test_frame.shape[0],
+                    fps=actual_fps if actual_fps > 0 else float(self.target_fps),
+                    is_valid=True,
+                )
+
                 logger.info(
                     f"[{self.camera_id}] Successfully connected. Resolution: {actual_w}x{actual_h}, Target FPS: {actual_fps}"
                 )
@@ -200,6 +207,23 @@ class WindowsCameraAdapter(CameraInterface):
 
         logger.debug(f"[{self.camera_id}] Capture worker thread exiting.")
 
+    def set_client_frame(self, frame_bgr: np.ndarray) -> None:
+        """Allows browser clients (e.g. Vercel frontend) to push live client-side frames."""
+        now = time.time()
+        h, w = frame_bgr.shape[:2]
+        self._frame_counter += 1
+        with self._lock:
+            self._latest_frame = FrameData(
+                camera_id=self.camera_id,
+                frame_id=self._frame_counter,
+                timestamp=now,
+                image=frame_bgr,
+                width=w,
+                height=h,
+                fps=30.0,
+                is_valid=True,
+            )
+
     def read_frame(self) -> FrameData:
         with self._lock:
             if self._latest_frame is not None:
@@ -265,9 +289,6 @@ class WindowsCameraAdapter(CameraInterface):
         logger.info(f"[{self.camera_id}] Releasing camera resource...")
         self._stop_event.set()
 
-        if self._worker_thread and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=0.8)
-
         with self._lock:
             if self._cap:
                 try:
@@ -277,6 +298,9 @@ class WindowsCameraAdapter(CameraInterface):
                 self._cap = None
             self._status = CameraStatus.DISCONNECTED
             self._latest_frame = None
+
+        if self._worker_thread and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=0.2)
 
     def get_metrics(self) -> Dict[str, Any]:
         return {

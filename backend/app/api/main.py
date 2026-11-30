@@ -87,16 +87,32 @@ def get_health() -> Dict[str, Any]:
     }
 
 
+_cached_cameras: Optional[List[Dict[str, Any]]] = None
+_cached_cameras_time: float = 0.0
+
+
 @app.get("/api/cameras/available")
-def get_available_cameras() -> Dict[str, Any]:
-    """Scans and returns physical camera hardware devices detected on the machine."""
+def get_available_cameras(refresh: bool = False) -> Dict[str, Any]:
+    """Scans and returns physical camera hardware devices detected on the machine with anti-lag caching."""
+    global _cached_cameras, _cached_cameras_time
+    import time
+    now = time.time()
     pipeline = PipelineService.get_instance()
     current_sources = pipeline.camera_manager.get_current_sources()
+
+    if not refresh and _cached_cameras is not None and (now - _cached_cameras_time) < 12.0:
+        return {
+            "available_cameras": _cached_cameras,
+            "current_sources": current_sources,
+        }
+
     active_indices = {
         int(s) for s in current_sources.values()
         if isinstance(s, (int, str)) and str(s).isdigit()
     }
-    available = CameraManager.scan_hardware_cameras(max_devices=5, active_indices=active_indices)
+    available = CameraManager.scan_hardware_cameras(max_devices=6, active_indices=active_indices)
+    _cached_cameras = available
+    _cached_cameras_time = now
     return {
         "available_cameras": available,
         "current_sources": current_sources,
@@ -106,6 +122,8 @@ def get_available_cameras() -> Dict[str, Any]:
 @app.post("/api/cameras/select")
 async def select_cameras(req: CameraSelectionRequest) -> Dict[str, Any]:
     """Dynamically switches camera sources for cam_0 and/or cam_1 at runtime without blocking the event loop."""
+    global _cached_cameras
+    _cached_cameras = None  # Invalidate camera cache so next fetch reflects updated state immediately
     pipeline = PipelineService.get_instance()
     results = {}
     try:
@@ -205,6 +223,13 @@ async def stream_camera(cam_id: str, request: Request):
     return StreamingResponse(
         mjpeg_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -638,8 +663,11 @@ def index_dashboard():
       <span class="config-label">📷 Cam 0:</span>
       <select id="select-cam0"><option value="0">Loading...</option></select>
       <span class="config-label">📷 Cam 1:</span>
-      <select id="select-cam1"><option value="1">Loading...</option></select>
+      <select id="select-cam1"><option value="3">Loading...</option></select>
       <button class="btn-primary" onclick="applyCameraSwitch()">Apply Switch</button>
+      <button class="btn-toggle" onclick="applyPreset(0, 3)" title="External C920 + Built-in ACER">⚡ Dual Cam (0+3)</button>
+      <button class="btn-toggle" onclick="applyPreset(0, 0)" title="Mirror Camera 0 to both">🪞 Mirror Cam 0</button>
+      <button class="btn-toggle" onclick="loadAvailableCameras(true)" title="Refresh device scan">🔄 Refresh</button>
       <span id="switch-status" style="font-size: 11px; color: var(--accent);"></span>
     </div>
 
@@ -804,9 +832,9 @@ def index_dashboard():
     }});
 
     // Populate camera selector dropdowns
-    async function loadAvailableCameras() {{
+    async function loadAvailableCameras(refresh = false) {{
       try {{
-        const res = await fetch("/api/cameras/available");
+        const res = await fetch("/api/cameras/available" + (refresh ? "?refresh=true" : ""));
         const data = await res.json();
         const select0 = document.getElementById("select-cam0");
         const select1 = document.getElementById("select-cam1");
@@ -834,10 +862,19 @@ def index_dashboard():
       }}
     }}
 
+    // Apply quick camera preset
+    async function applyPreset(c0, c1) {{
+      const select0 = document.getElementById("select-cam0");
+      const select1 = document.getElementById("select-cam1");
+      if (select0) select0.value = c0;
+      if (select1) select1.value = c1;
+      await applyCameraSwitch(c0, c1);
+    }}
+
     // Apply camera switch dynamically
-    async function applyCameraSwitch() {{
-      const c0 = parseInt(document.getElementById("select-cam0").value);
-      const c1 = parseInt(document.getElementById("select-cam1").value);
+    async function applyCameraSwitch(override0, override1) {{
+      const c0 = override0 !== undefined ? override0 : parseInt(document.getElementById("select-cam0").value);
+      const c1 = override1 !== undefined ? override1 : parseInt(document.getElementById("select-cam1").value);
       const statusSpan = document.getElementById("switch-status");
       statusSpan.textContent = "Switching cameras...";
 

@@ -8,6 +8,7 @@ import logging
 import subprocess
 from typing import Dict, List, Optional, Tuple, Any
 import cv2
+import numpy as np
 
 from backend.app.core.config import AppConfig, get_config
 from backend.app.core.platform import PlatformDetector, PlatformType
@@ -59,6 +60,10 @@ class MirrorCameraAdapter(CameraInterface):
         m["camera_id"] = self.camera_id
         m["is_mirror"] = True
         return m
+
+    def set_client_frame(self, frame_bgr: np.ndarray) -> None:
+        if hasattr(self.parent, "set_client_frame"):
+            self.parent.set_client_frame(frame_bgr)
 
 
 class CameraManager:
@@ -123,7 +128,7 @@ class CameraManager:
             logger.info(f"Registered camera adapter: {cam_id} ({type(adapter).__name__})")
 
     @staticmethod
-    def scan_hardware_cameras(max_devices: int = 5, active_indices: Optional[set] = None) -> List[Dict[str, Any]]:
+    def scan_hardware_cameras(max_devices: int = 6, active_indices: Optional[set] = None) -> List[Dict[str, Any]]:
         """
         Scans all accessible hardware camera devices on the laptop and retrieves
         their index/path, friendly name, and default resolution.
@@ -137,26 +142,27 @@ class CameraManager:
         friendly_names = []
         if is_windows:
             try:
-                cmd = "Get-PnpDevice -Class Camera, Image -Status OK | Select-Object -ExpandProperty FriendlyName"
+                cmd = "Get-PnpDevice -Class Camera -Status OK | Select-Object -ExpandProperty FriendlyName"
                 res = subprocess.run(
                     ["powershell", "-NoProfile", "-Command", cmd],
                     capture_output=True,
                     text=True,
-                    timeout=4,
+                    timeout=5,
                 )
                 if res.returncode == 0:
                     friendly_names = [n.strip() for n in res.stdout.strip().split("\n") if n.strip()]
             except Exception:
                 pass
 
-        # Probe indices using DirectShow / V4L2
+        # Probe indices using DirectShow (Windows) or V4L2 (Linux)
         backend = cv2.CAP_DSHOW if is_windows else cv2.CAP_V4L2
+        opened_count = 0
 
         for idx in range(max_devices):
-            name = friendly_names[idx] if idx < len(friendly_names) else f"Camera #{idx}"
-
             # If index is currently active in this process, DirectShow cannot open a second handle
             if idx in active_set:
+                name = friendly_names[opened_count] if opened_count < len(friendly_names) else f"Camera #{idx}"
+                opened_count += 1
                 available.append(
                     {
                         "index": idx,
@@ -169,15 +175,14 @@ class CameraManager:
                 continue
 
             cap = cv2.VideoCapture(idx, backend)
-            if not cap.isOpened() and backend != cv2.CAP_ANY:
-                cap = cv2.VideoCapture(idx, cv2.CAP_ANY)
-
             if cap.isOpened():
                 w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                 h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 fps = round(cap.get(cv2.CAP_PROP_FPS), 1)
                 cap.release()
 
+                name = friendly_names[opened_count] if opened_count < len(friendly_names) else f"Camera #{idx}"
+                opened_count += 1
                 available.append(
                     {
                         "index": idx,
@@ -260,6 +265,10 @@ class CameraManager:
         if self._is_running:
             success = new_adapter.connect()
             logger.info(f"Switched {camera_id} start status: {success}")
+            if not success and other_cam_id in self.cameras and self.cameras[other_cam_id].get_status() == CameraStatus.CONNECTED:
+                logger.warning(f"Connection failed for {camera_id} on {new_source}. Mirroring {other_cam_id} as fallback.")
+                self.cameras[camera_id] = MirrorCameraAdapter(camera_id=camera_id, parent_adapter=self.cameras[other_cam_id])
+                success = True
 
         return success
 
@@ -280,10 +289,22 @@ class CameraManager:
                     results[cam_id] = False
                 logger.info(f"Camera [{cam_id}] initial start: {'SUCCESS' if results[cam_id] else 'FAILED'}")
 
-        # Cloud / headless fallback: if hardware cameras fail to connect, activate SyntheticCameraAdapter
-        for cam_id, success in list(results.items()):
-            if not success:
-                logger.info(f"Hardware camera [{cam_id}] unavailable. Falling back to SyntheticCameraAdapter for cloud demo.")
+        # Check if at least one real camera connected
+        connected_cams = [cid for cid, s in results.items() if s and not isinstance(self.cameras[cid], SyntheticCameraAdapter)]
+        failed_cams = [cid for cid, s in results.items() if not s]
+
+        if connected_cams and failed_cams:
+            primary_cam_id = connected_cams[0]
+            primary_adapter = self.cameras[primary_cam_id]
+            for failed_id in failed_cams:
+                logger.info(f"Hardware camera [{failed_id}] unavailable. Mirroring live feed from [{primary_cam_id}] so real face is displayed.")
+                mirror = MirrorCameraAdapter(camera_id=failed_id, parent_adapter=primary_adapter)
+                self.cameras[failed_id] = mirror
+                results[failed_id] = True
+        elif not connected_cams:
+            # Cloud / headless container fallback: only when no physical webcam exists at all
+            for cam_id in failed_cams:
+                logger.info(f"No hardware camera detected. Activating SyntheticCameraAdapter for cloud demo on [{cam_id}].")
                 synth = SyntheticCameraAdapter(camera_id=cam_id)
                 synth.connect()
                 self.cameras[cam_id] = synth

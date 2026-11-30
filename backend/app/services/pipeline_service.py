@@ -228,12 +228,16 @@ class PipelineService:
                 # 5. Render visual annotations on image
                 annotated = self._render_annotations(raw_img.copy(), active_tracks, cam_id, frame_data.fps)
 
-                # 6. Compress to JPEG for streaming (scale to 960x540 if larger for ultra-low latency & zero lag)
+                # 6. Compress to JPEG for streaming (scale to 960x540 for ultra-low latency & zero lag)
                 stream_frame = annotated
                 if raw_w > 960:
                     stream_frame = cv2.resize(annotated, (960, 540), interpolation=cv2.INTER_LINEAR)
 
-                ret, jpeg = cv2.imencode(".jpg", stream_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+                ret, jpeg = cv2.imencode(
+                    ".jpg",
+                    stream_frame,
+                    [int(cv2.IMWRITE_JPEG_QUALITY), 72, int(cv2.IMWRITE_JPEG_OPTIMIZE), 0],
+                )
                 if ret:
                     with self._lock:
                         self._annotated_jpegs[cam_id] = jpeg.tobytes()
