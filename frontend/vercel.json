@@ -1,0 +1,17 @@
+{
+  "cleanUrls": true,
+  "rewrites": [
+    {
+      "source": "/api/:match*",
+      "destination": "https://dualcam-ai-backend.onrender.com/api/:match*"
+    },
+    {
+      "source": "/ws/:match*",
+      "destination": "https://dualcam-ai-backend.onrender.com/ws/:match*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
