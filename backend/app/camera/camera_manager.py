@@ -192,7 +192,14 @@ class CameraManager:
     def switch_camera(self, camera_id: str, new_source: Any) -> bool:
         """
         Dynamically switch a camera feed to a different hardware index/path at runtime.
+        Optimized with fast no-op checks and conflict resolution.
         """
+        current_source = self._camera_sources.get(camera_id)
+        if current_source is not None and str(current_source) == str(new_source):
+            if camera_id in self.cameras and self.cameras[camera_id].get_status() == CameraStatus.CONNECTED:
+                logger.info(f"[{camera_id}] Source is already {new_source} and connected. Keeping existing adapter.")
+                return True
+
         logger.info(f"Switching {camera_id} to new source: {new_source}...")
         platform_type = PlatformDetector.detect_platform()
         cam_conf = self.config.get("camera", {})
@@ -256,13 +263,22 @@ class CameraManager:
         return success
 
     def start(self) -> Dict[str, bool]:
-        """Start all configured cameras simultaneously."""
+        """Start all configured cameras simultaneously in parallel threads."""
+        import concurrent.futures
         results = {}
-        logger.info(f"Starting dual camera capture ({len(self.cameras)} cameras configured)...")
-        for cam_id, adapter in self.cameras.items():
-            success = adapter.connect()
-            results[cam_id] = success
-            logger.info(f"Camera [{cam_id}] initial start: {'SUCCESS' if success else 'FAILED'}")
+        logger.info(f"Starting dual camera capture ({len(self.cameras)} cameras configured) in parallel...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(self.cameras))) as executor:
+            future_to_cam = {executor.submit(adapter.connect): cam_id for cam_id, adapter in self.cameras.items()}
+            for future in concurrent.futures.as_completed(future_to_cam):
+                cam_id = future_to_cam[future]
+                try:
+                    success = future.result()
+                    results[cam_id] = success
+                except Exception as e:
+                    logger.error(f"Camera [{cam_id}] initial start exception: {e}")
+                    results[cam_id] = False
+                logger.info(f"Camera [{cam_id}] initial start: {'SUCCESS' if results[cam_id] else 'FAILED'}")
+
         self._is_running = any(results.values())
         return results
 

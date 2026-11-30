@@ -63,6 +63,7 @@ class PipelineService:
 
         # Latest annotated frames encoded for MJPEG streaming
         self._annotated_jpegs: Dict[str, bytes] = {}
+        self._jpeg_frame_ids: Dict[str, int] = {}
         # Latest analytics snapshot
         self._latest_analytics: Dict[str, Any] = {}
         # Performance & latency telemetry
@@ -227,11 +228,16 @@ class PipelineService:
                 # 5. Render visual annotations on image
                 annotated = self._render_annotations(raw_img.copy(), active_tracks, cam_id, frame_data.fps)
 
-                # 6. Compress to JPEG for streaming (throttled to save CPU)
-                ret, jpeg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                # 6. Compress to JPEG for streaming (scale to 960x540 if larger for ultra-low latency & zero lag)
+                stream_frame = annotated
+                if raw_w > 960:
+                    stream_frame = cv2.resize(annotated, (960, 540), interpolation=cv2.INTER_LINEAR)
+
+                ret, jpeg = cv2.imencode(".jpg", stream_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
                 if ret:
                     with self._lock:
                         self._annotated_jpegs[cam_id] = jpeg.tobytes()
+                        self._jpeg_frame_ids[cam_id] = frame_idx
 
             # 7. Aggregated analytics computation
             analytics = self.analytics_engine.process_frame_tracks(camera_active_tracks)
@@ -248,10 +254,11 @@ class PipelineService:
                     "frame_counter": frame_idx,
                 }
 
-            # Throttle loop to target FPS and relieve CPU
+            # Throttle loop to target FPS without artificial delay
             elapsed = time.perf_counter() - loop_start
-            sleep_time = max(0.005, target_interval - elapsed)
-            time.sleep(sleep_time)
+            sleep_time = max(0.0, target_interval - elapsed)
+            if sleep_time > 0.001:
+                time.sleep(sleep_time)
 
     def _render_annotations(
         self, img: np.ndarray, tracks: List[TrackedFace], cam_id: str, fps: float
@@ -338,6 +345,10 @@ class PipelineService:
     def get_latest_jpeg(self, cam_id: str) -> Optional[bytes]:
         with self._lock:
             return self._annotated_jpegs.get(cam_id)
+
+    def get_latest_jpeg_with_id(self, cam_id: str) -> Tuple[int, Optional[bytes]]:
+        with self._lock:
+            return self._jpeg_frame_ids.get(cam_id, 0), self._annotated_jpegs.get(cam_id)
 
     def get_latest_analytics(self) -> Dict[str, Any]:
         with self._lock:

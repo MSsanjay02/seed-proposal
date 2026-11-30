@@ -96,16 +96,13 @@ class WindowsCameraAdapter(CameraInterface):
                     logger.error(f"[{self.camera_id}] {self._error_message}")
                     return False
 
-                # Configure resolution and fourcc codec safely
+                # Configure resolution safely without redundant DirectShow filter graph rebuilds
                 try:
-                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-                except Exception:
-                    pass
-
-                try:
-                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                    cap.set(cv2.CAP_PROP_FPS, self.target_fps)
+                    cur_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                    cur_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    if cur_w != self.width or cur_h != self.height:
+                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
                 except Exception as e:
                     logger.warning(f"[{self.camera_id}] Could not configure resolution on index {self.index}: {e}")
 
@@ -269,7 +266,7 @@ class WindowsCameraAdapter(CameraInterface):
         self._stop_event.set()
 
         if self._worker_thread and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=2.0)
+            self._worker_thread.join(timeout=0.8)
 
         with self._lock:
             if self._cap:

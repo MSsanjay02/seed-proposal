@@ -104,17 +104,29 @@ def get_available_cameras() -> Dict[str, Any]:
 
 
 @app.post("/api/cameras/select")
-def select_cameras(req: CameraSelectionRequest) -> Dict[str, Any]:
-    """Dynamically switches camera sources for cam_0 and/or cam_1 at runtime."""
+async def select_cameras(req: CameraSelectionRequest) -> Dict[str, Any]:
+    """Dynamically switches camera sources for cam_0 and/or cam_1 at runtime without blocking the event loop."""
     pipeline = PipelineService.get_instance()
     results = {}
     try:
+        tasks = []
         if req.cam_0 is not None:
-            success_0 = pipeline.switch_camera("cam_0", req.cam_0)
-            results["cam_0"] = success_0
+            tasks.append(("cam_0", req.cam_0))
         if req.cam_1 is not None:
-            success_1 = pipeline.switch_camera("cam_1", req.cam_1)
-            results["cam_1"] = success_1
+            tasks.append(("cam_1", req.cam_1))
+
+        loop = asyncio.get_running_loop()
+
+        def do_switch(cid, src):
+            return cid, pipeline.switch_camera(cid, src)
+
+        switch_results = await asyncio.gather(*[
+            loop.run_in_executor(None, do_switch, cid, src)
+            for cid, src in tasks
+        ])
+
+        for cid, res in switch_results:
+            results[cid] = res
 
         return {
             "status": "success",
@@ -151,14 +163,16 @@ async def stream_camera(cam_id: str, request: Request):
     pipeline = PipelineService.get_instance()
 
     async def mjpeg_generator():
+        last_frame_id = -1
         while not await request.is_disconnected():
-            jpeg_bytes = pipeline.get_latest_jpeg(cam_id)
-            if jpeg_bytes is not None:
+            fid, jpeg_bytes = pipeline.get_latest_jpeg_with_id(cam_id)
+            if jpeg_bytes is not None and fid != last_frame_id:
+                last_frame_id = fid
                 yield (
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n\r\n" + jpeg_bytes + b"\r\n"
                 )
-            await asyncio.sleep(0.04)  # ~25 FPS streaming
+            await asyncio.sleep(0.015)  # Low-latency polling (~66 Hz) without duplicate socket buffering
 
     return StreamingResponse(
         mjpeg_generator(),
