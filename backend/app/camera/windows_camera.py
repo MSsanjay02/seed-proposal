@@ -15,6 +15,9 @@ from backend.app.camera.interfaces import CameraInterface, CameraStatus, FrameDa
 
 logger = logging.getLogger("DualCam.WindowsCamera")
 
+# Global DirectShow COM lock to serialize filter graph allocation across threads
+_DSHOW_LOCK = threading.Lock()
+
 
 class WindowsCameraAdapter(CameraInterface):
     """
@@ -82,42 +85,37 @@ class WindowsCameraAdapter(CameraInterface):
 
             try:
                 backend = self._get_cv_backend()
-                cap = cv2.VideoCapture(self.index, backend)
+                with _DSHOW_LOCK:
+                    cap = cv2.VideoCapture(self.index, backend)
 
-                if not cap.isOpened() and backend != cv2.CAP_ANY:
-                    logger.warning(
-                        f"[{self.camera_id}] Backend {self.api_preference} failed to open index {self.index}. Trying fallback..."
-                    )
-                    cap = cv2.VideoCapture(self.index, cv2.CAP_ANY)
+                    if not cap.isOpened():
+                        self._status = CameraStatus.ERROR
+                        self._error_message = f"Failed to open video capture device at index {self.index}"
+                        logger.error(f"[{self.camera_id}] {self._error_message}")
+                        return False
 
-                if not cap.isOpened():
-                    self._status = CameraStatus.ERROR
-                    self._error_message = f"Failed to open video capture device at index {self.index}"
-                    logger.error(f"[{self.camera_id}] {self._error_message}")
-                    return False
+                    # Configure resolution safely without redundant DirectShow filter graph rebuilds
+                    try:
+                        cur_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        cur_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        if cur_w != self.width or cur_h != self.height:
+                            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                    except Exception as e:
+                        logger.warning(f"[{self.camera_id}] Could not configure resolution on index {self.index}: {e}")
 
-                # Configure resolution safely without redundant DirectShow filter graph rebuilds
-                try:
-                    cur_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                    cur_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                    if cur_w != self.width or cur_h != self.height:
-                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                except Exception as e:
-                    logger.warning(f"[{self.camera_id}] Could not configure resolution on index {self.index}: {e}")
+                    # Read test frame to verify sensor stream
+                    ret, test_frame = cap.read()
+                    if not ret or test_frame is None or test_frame.size == 0:
+                        cap.release()
+                        self._status = CameraStatus.ERROR
+                        self._error_message = f"Opened device {self.index} but failed to read initial frame."
+                        logger.error(f"[{self.camera_id}] {self._error_message}")
+                        return False
 
-                # Read test frame to verify sensor stream
-                ret, test_frame = cap.read()
-                if not ret or test_frame is None or test_frame.size == 0:
-                    cap.release()
-                    self._status = CameraStatus.ERROR
-                    self._error_message = f"Opened device {self.index} but failed to read initial frame."
-                    logger.error(f"[{self.camera_id}] {self._error_message}")
-                    return False
-
-                actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                actual_fps = cap.get(cv2.CAP_PROP_FPS)
+                    actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                    actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    actual_fps = cap.get(cv2.CAP_PROP_FPS)
 
                 self._cap = cap
                 self._status = CameraStatus.CONNECTED
@@ -271,7 +269,8 @@ class WindowsCameraAdapter(CameraInterface):
         with self._lock:
             if self._cap:
                 try:
-                    self._cap.release()
+                    with _DSHOW_LOCK:
+                        self._cap.release()
                 except Exception as e:
                     logger.warning(f"[{self.camera_id}] Exception while releasing cap: {e}")
                 self._cap = None

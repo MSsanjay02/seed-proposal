@@ -9,9 +9,9 @@ camera:
   capture_api: "dshow"   # DirectShow ('dshow') or Media Foundation ('msmf') or 'auto'
   cameras:
     camera_0:
-      index: 0
-    camera_1:
       index: 1
+    camera_1:
+      index: 3
 
 inference:
   backend: "onnx"

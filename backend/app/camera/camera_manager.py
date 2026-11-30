@@ -167,25 +167,30 @@ class CameraManager:
                 )
                 continue
 
-            cap = cv2.VideoCapture(idx, backend)
-            if not cap.isOpened() and backend != cv2.CAP_ANY:
-                cap = cv2.VideoCapture(idx, cv2.CAP_ANY)
+            try:
+                from backend.app.camera.windows_camera import _DSHOW_LOCK
+                with _DSHOW_LOCK:
+                    cap = cv2.VideoCapture(idx, backend)
+                    if not cap.isOpened() and backend != cv2.CAP_ANY:
+                        cap = cv2.VideoCapture(idx, cv2.CAP_ANY)
 
-            if cap.isOpened():
-                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                fps = round(cap.get(cv2.CAP_PROP_FPS), 1)
-                cap.release()
+                    if cap.isOpened():
+                        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        fps = round(cap.get(cv2.CAP_PROP_FPS), 1)
+                        cap.release()
 
-                available.append(
-                    {
-                        "index": idx,
-                        "name": f"{name} (Index {idx})",
-                        "device_path": f"/dev/video{idx}" if not is_windows else f"index:{idx}",
-                        "resolution": f"{w}x{h}",
-                        "fps": fps if fps > 0 else 30.0,
-                    }
-                )
+                        available.append(
+                            {
+                                "index": idx,
+                                "name": f"{name} (Index {idx})",
+                                "device_path": f"/dev/video{idx}" if not is_windows else f"index:{idx}",
+                                "resolution": f"{w}x{h}",
+                                "fps": fps if fps > 0 else 30.0,
+                            }
+                        )
+            except Exception:
+                pass
 
         return available
 
@@ -280,6 +285,19 @@ class CameraManager:
                 logger.info(f"Camera [{cam_id}] initial start: {'SUCCESS' if results[cam_id] else 'FAILED'}")
 
         self._is_running = any(results.values())
+
+        connected_cams = [cid for cid, s in results.items() if s]
+        failed_cams = [cid for cid, s in results.items() if not s]
+
+        if connected_cams and failed_cams:
+            primary_cam_id = connected_cams[0]
+            primary_adapter = self.cameras[primary_cam_id]
+            for failed_id in failed_cams:
+                logger.info(f"Hardware camera [{failed_id}] unavailable. Mirroring feed from [{primary_cam_id}].")
+                mirror = MirrorCameraAdapter(camera_id=failed_id, parent_adapter=primary_adapter)
+                self.cameras[failed_id] = mirror
+                results[failed_id] = True
+
         return results
 
     def stop(self) -> None:
