@@ -128,148 +128,87 @@ class SyntheticCameraAdapter(CameraInterface):
             time.sleep(frame_interval)
 
     def _render_synthetic_face(self, t: float) -> np.ndarray:
-        """Renders an organic synthetic portrait with facial geometry suitable for YuNet."""
+        """Renders a clean high-tech camera standby slate (no cartoon toy figures)."""
         canvas = np.zeros((self.height, self.width, 3), dtype=np.uint8)
 
-        # Subtle dark gradient studio background
-        for y in range(self.height):
-            ratio = y / float(self.height)
-            b = int(25 + 15 * ratio)
-            g = int(30 + 10 * ratio)
-            r = int(45 + 15 * ratio)
-            canvas[y, :] = (b, g, r)
+        # Sleek dark background (#0B0F19)
+        canvas[:, :] = (25, 15, 11)
 
-        # Head motion kinematics
-        cx = int(self.width // 2 + math.sin(t * 0.7) * 45)
-        cy = int(self.height // 2 + math.cos(t * 0.5) * 25)
-        scale = 1.0 + 0.04 * math.sin(t * 0.4)
+        # Draw subtle cybernetic grid
+        for gx in range(0, self.width, 80):
+            cv2.line(canvas, (gx, 0), (gx, self.height), (35, 25, 20), 1)
+        for gy in range(0, self.height, 80):
+            cv2.line(canvas, (0, gy), (self.width, gy), (35, 25, 20), 1)
 
-        face_w = int(220 * scale)
-        face_h = int(290 * scale)
+        # Center reticle and viewfinder
+        cx = self.width // 2
+        cy = self.height // 2
+        box_w, box_h = 340, 220
+        x1, y1 = cx - box_w // 2, cy - box_h // 2
+        x2, y2 = cx + box_w // 2, cy + box_h // 2
 
-        # Draw Torso
-        torso_color = (65, 80, 110) if self.camera_id == "cam_0" else (90, 70, 120)
-        cv2.ellipse(
-            canvas,
-            (cx, cy + int(240 * scale)),
-            (int(260 * scale), int(160 * scale)),
-            0,
-            0,
-            180,
-            torso_color,
-            -1,
-            cv2.LINE_AA,
-        )
+        # Viewfinder corner brackets
+        corner_len = 35
+        reticle_color = (248, 189, 56)  # Sky blue BGR: #38BDF8 -> (248, 189, 56)
 
-        # Draw Neck
-        neck_color = (165, 185, 220)
-        cv2.rectangle(
-            canvas,
-            (cx - int(45 * scale), cy + int(70 * scale)),
-            (cx + int(45 * scale), cy + int(180 * scale)),
-            neck_color,
-            -1,
-        )
+        # Corners
+        cv2.line(canvas, (x1, y1), (x1 + corner_len, y1), reticle_color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (x1, y1), (x1, y1 + corner_len), reticle_color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (x2, y1), (x2 - corner_len, y1), reticle_color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (x2, y1), (x2, y1 + corner_len), reticle_color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (x1, y2), (x1 + corner_len, y2), reticle_color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (x1, y2), (x1, y2 - corner_len), reticle_color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (x2, y2), (x2 - corner_len, y2), reticle_color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (x2, y2), (x2, y2 - corner_len), reticle_color, 2, cv2.LINE_AA)
 
-        # Draw Head / Face Oval
-        skin_color = (180, 205, 240)
-        cv2.ellipse(
-            canvas,
-            (cx, cy),
-            (face_w // 2, face_h // 2),
-            0,
-            0,
-            360,
-            skin_color,
-            -1,
-            cv2.LINE_AA,
-        )
+        # Pulsing center target ring
+        pulse_r = int(24 + 4 * math.sin(t * 3.0))
+        cv2.circle(canvas, (cx, cy - 25), pulse_r, reticle_color, 1, cv2.LINE_AA)
+        cv2.circle(canvas, (cx, cy - 25), 3, reticle_color, -1, cv2.LINE_AA)
 
-        # Hair
-        hair_color = (25, 30, 45)
-        cv2.ellipse(
-            canvas,
-            (cx, cy - int(60 * scale)),
-            (int(face_w * 0.54), int(face_h * 0.42)),
-            0,
-            180,
-            360,
-            hair_color,
-            -1,
-            cv2.LINE_AA,
-        )
-
-        # Eyes & Blinking (natural blink cycle every ~3.5 seconds)
-        eye_spacing = int(48 * scale)
-        eye_y = cy - int(25 * scale)
-        blink = (math.sin(t * 1.8) > 0.94)
-
-        for side in (-1, 1):
-            ex = cx + side * eye_spacing
-            if blink:
-                cv2.line(canvas, (ex - 16, eye_y), (ex + 16, eye_y), (40, 50, 70), 3, cv2.LINE_AA)
-            else:
-                # Sclera
-                cv2.ellipse(canvas, (ex, eye_y), (18, 11), 0, 0, 360, (245, 248, 252), -1, cv2.LINE_AA)
-                # Iris & Pupil
-                iris_x = ex + int(math.sin(t * 0.9) * 3)
-                cv2.circle(canvas, (iris_x, eye_y), 7, (85, 55, 35), -1, cv2.LINE_AA)
-                cv2.circle(canvas, (iris_x, eye_y), 3, (15, 15, 15), -1, cv2.LINE_AA)
-
-        # Eyebrows
-        brow_raise = int(math.sin(t * 1.1) * 6)
-        for side in (-1, 1):
-            ex = cx + side * eye_spacing
-            cv2.line(
-                canvas,
-                (ex - 20, eye_y - 18 - brow_raise),
-                (ex + 20, eye_y - 16 - brow_raise),
-                hair_color,
-                4,
-                cv2.LINE_AA,
-            )
-
-        # Nose
-        cv2.line(canvas, (cx, cy - 8), (cx - 4, cy + 22), (150, 175, 210), 3, cv2.LINE_AA)
-        cv2.line(canvas, (cx - 4, cy + 22), (cx + 8, cy + 22), (150, 175, 210), 3, cv2.LINE_AA)
-
-        # Mouth & Dynamic Smile expression
-        mouth_y = cy + int(65 * scale)
-        smile_amount = math.sin(t * 0.8)
-        mouth_w = int((36 + 10 * max(0, smile_amount)) * scale)
-
-        if smile_amount > 0.2:
-            # Smiling curve
-            cv2.ellipse(
-                canvas,
-                (cx, mouth_y),
-                (mouth_w, int(14 * scale)),
-                0,
-                10,
-                170,
-                (80, 70, 160),
-                -1,
-                cv2.LINE_AA,
-            )
-        else:
-            # Neutral / resting mouth
-            cv2.line(
-                canvas,
-                (cx - mouth_w, mouth_y),
-                (cx + mouth_w, mouth_y),
-                (90, 80, 170),
-                3,
-                cv2.LINE_AA,
-            )
-
-        # Cloud Mode HUD Watermark
+        # Typography
         cv2.putText(
             canvas,
-            f"CLOUD DEMO STREAM | {self.camera_id.upper()} | SIMULATED FACE",
-            (20, self.height - 24),
+            "DUALCAM AI  |  CAMERA STANDBY",
+            (cx - 170, cy + 30),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (160, 200, 240),
+            0.65,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+        feed_label = f"AWAITING LIVE FEED [{self.camera_id.upper()}]"
+        cv2.putText(
+            canvas,
+            feed_label,
+            (cx - 130, cy + 60),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (129, 185, 16),
+            1,
+            cv2.LINE_AA,
+        )
+
+        cv2.putText(
+            canvas,
+            "Click 'Stream My Webcam' in your browser to display your live face",
+            (cx - 260, cy + 95),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (184, 163, 148),
+            1,
+            cv2.LINE_AA,
+        )
+
+        # Status footer
+        cv2.putText(
+            canvas,
+            f"READY FOR HARDWARE OR CLIENT STREAM  |  {self.width}x{self.height} @ 30 FPS",
+            (24, self.height - 24),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (150, 140, 120),
             1,
             cv2.LINE_AA,
         )
