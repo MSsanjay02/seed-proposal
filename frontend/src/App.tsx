@@ -28,6 +28,9 @@ interface HardwareCamera {
 }
 
 export default function App() {
+  const isLocalhost =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
   const [backendUrl, setBackendUrl] = useState<string>(() => {
     const saved = localStorage.getItem('dualcam_backend_url');
     if (saved) return saved;
@@ -43,7 +46,7 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [layout, setLayout] = useState<'dual' | 'single-cam-0' | 'single-cam-1'>('dual');
   const [streamTimestamp, setStreamTimestamp] = useState<number>(Date.now());
-  const [streamMode, setStreamMode] = useState<'client' | 'server'>('client');
+  const [streamMode, setStreamMode] = useState<'client' | 'server'>(isLocalhost ? 'server' : 'client');
 
   // Hardware Camera Switching State
   const [availableCameras, setAvailableCameras] = useState<HardwareCamera[]>([]);
@@ -179,17 +182,34 @@ export default function App() {
   const startClientWebcams = async (dev0Override?: string, dev1Override?: string) => {
     try {
       setPermissionError(null);
+
+      // Stop any existing tracks first to release browser locks
+      if (clientStreamsRef.current.cam0) {
+        clientStreamsRef.current.cam0.getTracks().forEach((t) => t.stop());
+        clientStreamsRef.current.cam0 = null;
+      }
+      if (clientStreamsRef.current.cam1 && clientStreamsRef.current.cam1 !== clientStreamsRef.current.cam0) {
+        clientStreamsRef.current.cam1.getTracks().forEach((t) => t.stop());
+        clientStreamsRef.current.cam1 = null;
+      }
+
       const targetDev0 = dev0Override || browserCam0Device;
       const targetDev1 = dev1Override || browserCam1Device;
 
       // 1. Capture Camera 0
-      const constraints0: MediaStreamConstraints = {
-        video: targetDev0
-          ? { deviceId: { exact: targetDev0 }, width: { ideal: 640 }, height: { ideal: 480 } }
-          : { width: { ideal: 640 }, height: { ideal: 480 } },
-      };
+      let stream0: MediaStream;
+      try {
+        const constraints0: MediaStreamConstraints =
+          targetDev0 && targetDev0 !== 'default' && targetDev0 !== 'mirror'
+            ? { video: { deviceId: { ideal: targetDev0 }, width: { ideal: 640 }, height: { ideal: 480 } } }
+            : { video: { width: { ideal: 640 }, height: { ideal: 480 } } };
+        stream0 = await navigator.mediaDevices.getUserMedia(constraints0);
+      } catch (err1: any) {
+        // Fallback: try basic video request without constraints
+        console.warn('Initial webcam constraint failed, falling back to basic video:', err1);
+        stream0 = await navigator.mediaDevices.getUserMedia({ video: true });
+      }
 
-      const stream0 = await navigator.mediaDevices.getUserMedia(constraints0);
       clientStreamsRef.current.cam0 = stream0;
 
       if (videoRef0.current) {
@@ -197,26 +217,24 @@ export default function App() {
         videoRef0.current.play().catch(() => {});
       }
 
-      // Refresh device list now that permission is definitely granted
+      // Refresh device list now that permission is granted
       await enumerateBrowserDevices();
 
       // 2. Capture Camera 1 (or mirror Camera 0 if single webcam or same device)
-      let stream1: MediaStream | null = null;
-      if (targetDev1 && targetDev1 !== targetDev0) {
+      let stream1: MediaStream = stream0;
+      if (targetDev1 && targetDev1 !== targetDev0 && targetDev1 !== 'mirror') {
         try {
           stream1 = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: targetDev1 }, width: { ideal: 640 }, height: { ideal: 480 } },
+            video: { deviceId: { ideal: targetDev1 }, width: { ideal: 640 }, height: { ideal: 480 } },
           });
           clientStreamsRef.current.cam1 = stream1;
         } catch (e) {
           console.warn('Could not initialize secondary webcam device, falling back to mirror:', e);
           stream1 = stream0;
         }
-      } else {
-        stream1 = stream0;
       }
 
-      if (videoRef1.current && stream1) {
+      if (videoRef1.current) {
         videoRef1.current.srcObject = stream1;
         videoRef1.current.play().catch(() => {});
       }
@@ -225,7 +243,6 @@ export default function App() {
       setStreamMode('client');
 
       // 3. Start Single-Flight Guarded AI Frame Pusher to Backend
-      // This sends frames to backend YuNet + EfficientNet-B0 to power the analytics without choking network
       const pushCanvas = document.createElement('canvas');
       pushCanvas.width = 480;
       pushCanvas.height = 360;
@@ -259,10 +276,20 @@ export default function App() {
             isPushingFrameRef.current.cam0 = false;
           }
         }
-      }, 100); // 10 FPS push guarantees low latency and responsive telemetry
+      }, 100);
     } catch (err: any) {
       console.warn('Failed to start browser webcams:', err);
-      setPermissionError(err.message || 'Camera permission required to display live video');
+      if (err.name === 'NotReadableError' || err.message?.toLowerCase().includes('in use')) {
+        setPermissionError(
+          '⚠️ Camera is currently in use by another application or tab (e.g. Zoom, Windows Camera, or another tab). Close other apps using your webcam and click Retry.'
+        );
+      } else if (err.name === 'NotAllowedError') {
+        setPermissionError(
+          '⚠️ Camera permission was dismissed or blocked. Please click the camera/lock icon in your browser URL bar to Allow camera access.'
+        );
+      } else {
+        setPermissionError(err.message || 'Camera could not be accessed. Please check permissions.');
+      }
     }
   };
 
@@ -303,7 +330,7 @@ export default function App() {
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle corner HUD watermark
+    // Corner HUD watermark
     ctx.font = 'bold 12px "JetBrains Mono", monospace';
     ctx.fillStyle = '#00FFC8';
     ctx.fillText(`DUALCAM AI V2 | ${camLabel.toUpperCase()} | 30.0 FPS`, 16, 24);
@@ -478,20 +505,10 @@ export default function App() {
     loadAvailableCameras();
     enumerateBrowserDevices();
 
-    // Attach single-use click listener anywhere on page to trigger webcam effortlessly
-    const handleFirstUserInteraction = () => {
-      if (!isClientWebcamActive) {
-        startClientWebcams().catch(() => {});
-      }
-      window.removeEventListener('click', handleFirstUserInteraction);
-    };
-    window.addEventListener('click', handleFirstUserInteraction, { once: true });
-
     return () => {
       if (ws) ws.close();
       if (pollInterval) clearInterval(pollInterval);
       stopClientWebcams();
-      window.removeEventListener('click', handleFirstUserInteraction);
     };
   }, [backendUrl]);
 
@@ -774,7 +791,7 @@ export default function App() {
               height={480}
             />
 
-            {/* One-Click Live Video Prompt Overlay */}
+            {/* One-Click Live Video Prompt Overlay (Hidden if already active) */}
             {!isClientWebcamActive && (
               <div
                 className="feed-prompt-overlay"
@@ -788,9 +805,39 @@ export default function App() {
                   Click anywhere in this window to start your webcam and view your live face with real-time AI emotion detection.
                 </p>
                 {permissionError && (
-                  <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '6px' }}>
-                    {permissionError}
-                  </p>
+                  <div
+                    style={{
+                      background: 'rgba(239, 68, 68, 0.25)',
+                      border: '1px solid #EF4444',
+                      borderRadius: '6px',
+                      padding: '8px 12px',
+                      marginTop: '8px',
+                      maxWidth: '380px',
+                    }}
+                  >
+                    <p style={{ color: '#FCA5A5', fontSize: '12px', fontWeight: 500, margin: 0 }}>
+                      {permissionError}
+                    </p>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startClientWebcams();
+                      }}
+                      style={{
+                        marginTop: '6px',
+                        background: '#EF4444',
+                        color: '#fff',
+                        border: 'none',
+                        padding: '4px 12px',
+                        borderRadius: '4px',
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                        fontWeight: 600,
+                      }}
+                    >
+                      🔄 Retry Camera
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -846,7 +893,7 @@ export default function App() {
               height={480}
             />
 
-            {/* One-Click Live Video Prompt Overlay */}
+            {/* One-Click Live Video Prompt Overlay (Hidden if already active) */}
             {!isClientWebcamActive && (
               <div
                 className="feed-prompt-overlay"
@@ -860,9 +907,39 @@ export default function App() {
                   Click anywhere in this window to start your webcam and view your live face with real-time AI emotion detection.
                 </p>
                 {permissionError && (
-                  <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '6px' }}>
-                    {permissionError}
-                  </p>
+                  <div
+                    style={{
+                      background: 'rgba(239, 68, 68, 0.25)',
+                      border: '1px solid #EF4444',
+                      borderRadius: '6px',
+                      padding: '8px 12px',
+                      marginTop: '8px',
+                      maxWidth: '380px',
+                    }}
+                  >
+                    <p style={{ color: '#FCA5A5', fontSize: '12px', fontWeight: 500, margin: 0 }}>
+                      {permissionError}
+                    </p>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startClientWebcams();
+                      }}
+                      style={{
+                        marginTop: '6px',
+                        background: '#EF4444',
+                        color: '#fff',
+                        border: 'none',
+                        padding: '4px 12px',
+                        borderRadius: '4px',
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                        fontWeight: 600,
+                      }}
+                    >
+                      🔄 Retry Camera
+                    </button>
+                  </div>
                 )}
               </div>
             )}
