@@ -78,9 +78,25 @@ class SyntheticCameraAdapter(CameraInterface):
 
     def set_client_frame(self, frame_bgr: np.ndarray) -> None:
         """Allows browser client-side webcam streaming into this adapter."""
+        if frame_bgr is None or frame_bgr.size == 0:
+            return
+        now = time.time()
+        h, w = frame_bgr.shape[:2]
         with self._lock:
-            self._client_frame = frame_bgr
-            self._client_frame_timestamp = time.time()
+            self._client_frame = frame_bgr.copy()
+            self._client_frame_timestamp = now
+            self._frame_counter += 1
+            self._status = CameraStatus.CONNECTED
+            self._latest_frame = FrameData(
+                camera_id=self.camera_id,
+                frame_id=self._frame_counter,
+                timestamp=now,
+                image=frame_bgr,
+                width=w,
+                height=h,
+                fps=float(self.target_fps),
+                is_valid=True,
+            )
 
     def _generation_worker(self) -> None:
         frame_interval = 1.0 / max(1.0, float(self.target_fps))
@@ -90,10 +106,10 @@ class SyntheticCameraAdapter(CameraInterface):
             t = time.time() - start_time
             now = time.time()
 
-            # Check if user uploaded a fresh client browser frame (< 1.5s old)
+            # Check if user uploaded a fresh client browser frame (< 10.0s old)
             client_img = None
             with self._lock:
-                if self._client_frame is not None and (now - self._client_frame_timestamp < 1.5):
+                if self._client_frame is not None and (now - self._client_frame_timestamp < 10.0):
                     client_img = self._client_frame.copy()
 
             if client_img is not None:
