@@ -14,6 +14,7 @@ from backend.app.core.platform import PlatformDetector, PlatformType
 from backend.app.camera.interfaces import CameraInterface, CameraStatus, FrameData
 from backend.app.camera.windows_camera import WindowsCameraAdapter
 from backend.app.camera.linux_camera import LinuxCameraAdapter
+from backend.app.camera.synthetic_camera import SyntheticCameraAdapter
 
 logger = logging.getLogger("DualCam.CameraManager")
 
@@ -278,6 +279,15 @@ class CameraManager:
                     logger.error(f"Camera [{cam_id}] initial start exception: {e}")
                     results[cam_id] = False
                 logger.info(f"Camera [{cam_id}] initial start: {'SUCCESS' if results[cam_id] else 'FAILED'}")
+
+        # Cloud / headless fallback: if hardware cameras fail to connect, activate SyntheticCameraAdapter
+        for cam_id, success in list(results.items()):
+            if not success:
+                logger.info(f"Hardware camera [{cam_id}] unavailable. Falling back to SyntheticCameraAdapter for cloud demo.")
+                synth = SyntheticCameraAdapter(camera_id=cam_id)
+                synth.connect()
+                self.cameras[cam_id] = synth
+                results[cam_id] = True
 
         self._is_running = any(results.values())
         return results

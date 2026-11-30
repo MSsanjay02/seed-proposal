@@ -13,4 +13,5 @@ All model architectures must use ONNX as the interchange format:
 - **Ubuntu Jetson Orin Nano**: Models are accelerated via `NVIDIA TensorRT` engines generated on-device (`face_detector.engine`, `expression_classifier.engine`).
 
 > **CRITICAL RULE**: Never commit generated `.engine`, `.plan`, or large binary weights directly to git.
-> TensorRT engines must be generated on the target Jetson hardware matching the exact JetPack, CUDA, and TensorRT runtime versions.
+> TensorRT engines must be generated on the target Jetson hardware 
+matching the exact JetPack, CUDA, and TensorRT runtime versions.

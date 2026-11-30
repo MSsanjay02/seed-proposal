@@ -142,6 +142,34 @@ async def select_cameras(req: CameraSelectionRequest) -> Dict[str, Any]:
         }
 
 
+class ClientFrameRequest(BaseModel):
+    camera_id: str = "cam_0"
+    image_base64: str
+
+
+@app.post("/api/cameras/push_frame")
+def push_client_frame(req: ClientFrameRequest) -> Dict[str, Any]:
+    """Allows browser clients (e.g. deployed on Vercel) to push real webcam frames to the cloud backend."""
+    import base64
+    try:
+        pipeline = PipelineService.get_instance()
+        data = req.image_base64
+        if "," in data:
+            data = data.split(",", 1)[1]
+        img_bytes = base64.b64decode(data)
+        nparr = np.frombuffer(img_bytes, np.uint8)
+        img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+        if img_bgr is not None and req.camera_id in pipeline.camera_manager.cameras:
+            adapter = pipeline.camera_manager.cameras[req.camera_id]
+            if hasattr(adapter, "set_client_frame"):
+                adapter.set_client_frame(img_bgr)
+                return {"status": "success", "received": True}
+        return {"status": "error", "message": "Camera does not accept client push"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
 @app.get("/api/cameras/status")
 def get_cameras_status() -> Dict[str, Any]:
     pipeline = PipelineService.get_instance()
@@ -620,6 +648,7 @@ def index_dashboard():
       <button class="btn-toggle active" id="btn-view-dual" onclick="setViewMode('dual')">Dual View</button>
       <button class="btn-toggle" id="btn-view-c0" onclick="setViewMode('single-cam-0')">Cam 0 Only</button>
       <button class="btn-toggle" id="btn-view-c1" onclick="setViewMode('single-cam-1')">Cam 1 Only</button>
+      <button class="btn-toggle" id="btn-browser-cam" onclick="toggleBrowserWebcam()" style="border-color: #38BDF8; color: #38BDF8;">🎥 Stream My Webcam</button>
     </div>
   </div>
 
@@ -830,6 +859,54 @@ def index_dashboard():
       }} catch (err) {{
         statusSpan.textContent = "Switch error!";
         console.error(err);
+      }}
+    }}
+
+    let clientWebcamStream = null;
+    let clientWebcamInterval = null;
+
+    async function toggleBrowserWebcam() {{
+      const btn = document.getElementById("btn-browser-cam");
+      if (clientWebcamStream) {{
+        clientWebcamStream.getTracks().forEach(t => t.stop());
+        clientWebcamStream = null;
+        clearInterval(clientWebcamInterval);
+        btn.textContent = "🎥 Stream My Webcam";
+        btn.classList.remove("active");
+        return;
+      }}
+
+      try {{
+        const stream = await navigator.mediaDevices.getUserMedia({{
+          video: {{ width: {{ ideal: 640 }}, height: {{ ideal: 480 }} }}
+        }});
+        clientWebcamStream = stream;
+        btn.textContent = "⏹ Stop Webcam Stream";
+        btn.classList.add("active");
+
+        const video = document.createElement("video");
+        video.srcObject = stream;
+        video.play();
+
+        const canvas = document.createElement("canvas");
+        canvas.width = 640;
+        canvas.height = 480;
+        const ctx = canvas.getContext("2d");
+
+        clientWebcamInterval = setInterval(async () => {{
+          if (!clientWebcamStream || video.readyState < 2) return;
+          ctx.drawImage(video, 0, 0, 640, 480);
+          const b64 = canvas.toDataURL("image/jpeg", 0.65);
+          try {{
+            await fetch("/api/cameras/push_frame", {{
+              method: "POST",
+              headers: {{ "Content-Type": "application/json" }},
+              body: JSON.stringify({{ camera_id: "cam_0", image_base64: b64 }})
+            }});
+          }} catch (e) {{}}
+        }}, 80);
+      }} catch (err) {{
+        alert("Webcam access error: " + err.message);
       }}
     }}
 
