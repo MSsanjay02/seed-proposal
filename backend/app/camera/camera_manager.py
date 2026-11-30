@@ -6,6 +6,7 @@ frame access, and supports dynamic camera scanning and hot-switching at runtime.
 
 import logging
 import subprocess
+import threading
 from typing import Dict, List, Optional, Tuple, Any
 import cv2
 import numpy as np
@@ -77,6 +78,7 @@ class CameraManager:
         self.cameras: Dict[str, CameraInterface] = {}
         self._is_running = False
         self._camera_sources: Dict[str, Any] = {}
+        self._switch_lock = threading.Lock()
         self._init_adapters()
 
     def _init_adapters(self) -> None:
@@ -198,79 +200,80 @@ class CameraManager:
     def switch_camera(self, camera_id: str, new_source: Any) -> bool:
         """
         Dynamically switch a camera feed to a different hardware index/path at runtime.
-        Optimized with fast no-op checks and conflict resolution.
+        Thread-safe under self._switch_lock to prevent concurrent DirectShow COM initialization crashes.
         """
-        current_source = self._camera_sources.get(camera_id)
-        if current_source is not None and str(current_source) == str(new_source):
-            if camera_id in self.cameras and self.cameras[camera_id].get_status() == CameraStatus.CONNECTED:
-                logger.info(f"[{camera_id}] Source is already {new_source} and connected. Keeping existing adapter.")
+        with self._switch_lock:
+            current_source = self._camera_sources.get(camera_id)
+            if current_source is not None and str(current_source) == str(new_source):
+                if camera_id in self.cameras and self.cameras[camera_id].get_status() == CameraStatus.CONNECTED:
+                    logger.info(f"[{camera_id}] Source is already {new_source} and connected. Keeping existing adapter.")
+                    return True
+
+            logger.info(f"Switching {camera_id} to new source: {new_source}...")
+            platform_type = PlatformDetector.detect_platform()
+            cam_conf = self.config.get("camera", {})
+            common_w = cam_conf.get("width", 1280)
+            common_h = cam_conf.get("height", 720)
+            common_fps = cam_conf.get("fps", 30)
+
+            # 1. Release existing adapter if active
+            if camera_id in self.cameras:
+                try:
+                    self.cameras[camera_id].release()
+                except Exception as e:
+                    logger.warning(f"Error releasing camera {camera_id}: {e}")
+
+            # Check if another camera already uses this source to prevent DirectShow conflict
+            other_cam_id = "cam_1" if camera_id == "cam_0" else "cam_0"
+            other_source = self._camera_sources.get(other_cam_id)
+
+            if str(other_source) == str(new_source) and other_cam_id in self.cameras:
+                parent = self.cameras[other_cam_id]
+                logger.info(f"Source {new_source} is already in use by {other_cam_id}. Mirroring to prevent device lock.")
+                new_adapter = MirrorCameraAdapter(camera_id=camera_id, parent_adapter=parent)
+                self._camera_sources[camera_id] = new_source
+                self.cameras[camera_id] = new_adapter
                 return True
 
-        logger.info(f"Switching {camera_id} to new source: {new_source}...")
-        platform_type = PlatformDetector.detect_platform()
-        cam_conf = self.config.get("camera", {})
-        common_w = cam_conf.get("width", 1280)
-        common_h = cam_conf.get("height", 720)
-        common_fps = cam_conf.get("fps", 30)
+            # 2. Instantiate new adapter
+            if platform_type == PlatformType.WINDOWS:
+                backend = cam_conf.get("capture_api", "dshow")
+                idx = int(new_source)
+                new_adapter = WindowsCameraAdapter(
+                    camera_id=camera_id,
+                    index=idx,
+                    width=common_w,
+                    height=common_h,
+                    fps=common_fps,
+                    api_preference=backend,
+                )
+                self._camera_sources[camera_id] = idx
+            else:
+                path = str(new_source)
+                backend = cam_conf.get("backend", "v4l2")
+                new_adapter = LinuxCameraAdapter(
+                    camera_id=camera_id,
+                    device_path=path,
+                    width=common_w,
+                    height=common_h,
+                    fps=common_fps,
+                    backend_type=backend,
+                )
+                self._camera_sources[camera_id] = path
 
-        # 1. Release existing adapter if active
-        if camera_id in self.cameras:
-            try:
-                self.cameras[camera_id].release()
-            except Exception as e:
-                logger.warning(f"Error releasing camera {camera_id}: {e}")
-
-        # Check if another camera already uses this source to prevent DirectShow conflict
-        other_cam_id = "cam_1" if camera_id == "cam_0" else "cam_0"
-        other_source = self._camera_sources.get(other_cam_id)
-
-        if str(other_source) == str(new_source) and other_cam_id in self.cameras:
-            parent = self.cameras[other_cam_id]
-            logger.info(f"Source {new_source} is already in use by {other_cam_id}. Mirroring to prevent device lock.")
-            new_adapter = MirrorCameraAdapter(camera_id=camera_id, parent_adapter=parent)
-            self._camera_sources[camera_id] = new_source
             self.cameras[camera_id] = new_adapter
-            return True
 
-        # 2. Instantiate new adapter
-        if platform_type == PlatformType.WINDOWS:
-            backend = cam_conf.get("capture_api", "dshow")
-            idx = int(new_source)
-            new_adapter = WindowsCameraAdapter(
-                camera_id=camera_id,
-                index=idx,
-                width=common_w,
-                height=common_h,
-                fps=common_fps,
-                api_preference=backend,
-            )
-            self._camera_sources[camera_id] = idx
-        else:
-            path = str(new_source)
-            backend = cam_conf.get("backend", "v4l2")
-            new_adapter = LinuxCameraAdapter(
-                camera_id=camera_id,
-                device_path=path,
-                width=common_w,
-                height=common_h,
-                fps=common_fps,
-                backend_type=backend,
-            )
-            self._camera_sources[camera_id] = path
+            # 3. Connect if manager is running
+            success = True
+            if self._is_running:
+                success = new_adapter.connect()
+                logger.info(f"Switched {camera_id} start status: {success}")
+                if not success and other_cam_id in self.cameras and self.cameras[other_cam_id].get_status() == CameraStatus.CONNECTED:
+                    logger.warning(f"Connection failed for {camera_id} on {new_source}. Mirroring {other_cam_id} as fallback.")
+                    self.cameras[camera_id] = MirrorCameraAdapter(camera_id=camera_id, parent_adapter=self.cameras[other_cam_id])
+                    success = True
 
-        self.cameras[camera_id] = new_adapter
-
-        # 3. Connect if manager is running
-        success = True
-        if self._is_running:
-            success = new_adapter.connect()
-            logger.info(f"Switched {camera_id} start status: {success}")
-            if not success and other_cam_id in self.cameras and self.cameras[other_cam_id].get_status() == CameraStatus.CONNECTED:
-                logger.warning(f"Connection failed for {camera_id} on {new_source}. Mirroring {other_cam_id} as fallback.")
-                self.cameras[camera_id] = MirrorCameraAdapter(camera_id=camera_id, parent_adapter=self.cameras[other_cam_id])
-                success = True
-
-        return success
+            return success
 
     def start(self) -> Dict[str, bool]:
         """Start all configured cameras simultaneously in parallel threads."""

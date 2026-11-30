@@ -135,13 +135,13 @@ async def select_cameras(req: CameraSelectionRequest) -> Dict[str, Any]:
 
         loop = asyncio.get_running_loop()
 
-        def do_switch(cid, src):
-            return cid, pipeline.switch_camera(cid, src)
+        def do_switches():
+            out = []
+            for cid, src in tasks:
+                out.append((cid, pipeline.switch_camera(cid, src)))
+            return out
 
-        switch_results = await asyncio.gather(*[
-            loop.run_in_executor(None, do_switch, cid, src)
-            for cid, src in tasks
-        ])
+        switch_results = await loop.run_in_executor(None, do_switches)
 
         for cid, res in switch_results:
             results[cid] = res
