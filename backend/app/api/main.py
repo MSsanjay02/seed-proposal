@@ -171,10 +171,11 @@ class ClientFrameRequest(BaseModel):
 @app.post("/api/cameras/push_frame")
 def push_client_frame(req: ClientFrameRequest) -> Dict[str, Any]:
     """Allows browser clients (e.g. deployed on Vercel) to push real webcam frames to the cloud backend."""
-    import base64
-    import numpy as np
-    import cv2
     try:
+        import base64
+        import numpy as np
+        import cv2
+
         pipeline = PipelineService.get_instance()
         data = req.image_base64
         if "," in data:
@@ -183,12 +184,19 @@ def push_client_frame(req: ClientFrameRequest) -> Dict[str, Any]:
         nparr = np.frombuffer(img_bytes, np.uint8)
         img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
-        if img_bgr is not None and req.camera_id in pipeline.camera_manager.cameras:
-            adapter = pipeline.camera_manager.cameras[req.camera_id]
+        cam_id = req.camera_id
+        if cam_id not in pipeline.camera_manager.cameras:
+            if cam_id == "c0":
+                cam_id = "cam_0"
+            elif cam_id == "c1":
+                cam_id = "cam_1"
+
+        if img_bgr is not None and cam_id in pipeline.camera_manager.cameras:
+            adapter = pipeline.camera_manager.cameras[cam_id]
             if hasattr(adapter, "set_client_frame"):
                 adapter.set_client_frame(img_bgr)
                 return {"status": "success", "received": True}
-        return {"status": "error", "message": "Camera does not accept client push"}
+        return {"status": "error", "message": f"Camera {req.camera_id} does not accept client push"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 

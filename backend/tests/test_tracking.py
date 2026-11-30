@@ -108,3 +108,35 @@ def test_prolonged_sadness_tracking():
     assert track.sad_duration_seconds == 0.0
     assert track.is_prolonged_sad is False
 
+
+def test_multiple_face_tracking():
+    tracker = FaceTracker(camera_prefix="c0")
+    q = FaceQualityMetrics(
+        is_valid=True, quality_score=0.92, blur_score=140.0, is_blurry=False,
+        mean_illumination=110.0, is_poorly_lit=False, aspect_ratio=1.1
+    )
+
+    # Two distinct people in the camera field of view simultaneously
+    person1 = DetectedFace(bbox=(60, 80, 100, 100), confidence=0.94, quality=q)
+    person2 = DetectedFace(bbox=(320, 90, 100, 100), confidence=0.91, quality=q)
+
+    # Frame 1: Tentative for both
+    tracks_f1 = tracker.update([person1, person2])
+    assert len(tracks_f1) == 2
+    assert {t.track_id for t in tracks_f1} == {"c0_t1", "c0_t2"}
+
+    # Assign distinct emotions to each person
+    tracks_f1[0].update_expression_state("happy", 0.92, {"happy": 0.92, "neutral": 0.08})
+    tracks_f1[1].update_expression_state("surprise", 0.86, {"surprise": 0.86, "neutral": 0.14})
+
+    assert tracks_f1[0].expression == "happy"
+    assert tracks_f1[1].expression == "surprise"
+
+    # Frame 2: Confirmed tracks maintain unique identities and emotion continuity
+    person1_f2 = DetectedFace(bbox=(62, 81, 100, 100), confidence=0.95, quality=q)
+    person2_f2 = DetectedFace(bbox=(318, 92, 100, 100), confidence=0.93, quality=q)
+    tracks_f2 = tracker.update([person1_f2, person2_f2])
+    assert len(tracks_f2) == 2
+    assert {t.track_id for t in tracks_f2} == {"c0_t1", "c0_t2"}
+    assert all(t.state == TrackState.CONFIRMED for t in tracks_f2)
+

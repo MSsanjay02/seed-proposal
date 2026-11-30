@@ -186,7 +186,7 @@ class FaceTracker:
 
     def update(self, detections: List[DetectedFace]) -> List[TrackedFace]:
         # Track all confident detections; quality metric informs classification
-        valid_detections = [d for d in detections if d.confidence >= 0.45]
+        valid_detections = [d for d in detections if d.confidence >= 0.35]
 
         track_keys = list(self.tracks.keys())
         matched_tracks = set()

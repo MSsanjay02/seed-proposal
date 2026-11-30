@@ -206,21 +206,20 @@ class PipelineService:
                 # 4. Decoupled MediaPipe Kinematics Extraction (Task 4: Run at ~10 Hz on active faces)
                 if frame_idx % 3 == 0 and active_tracks:
                     mp_start = time.perf_counter()
-                    # Run on main face region
-                    primary_track = active_tracks[0]
-                    px, py, pw, ph = primary_track.bbox
-                    mp_crop = raw_img[max(0, py - 20) : min(raw_h, py + ph + 20), max(0, px - 20) : min(raw_w, px + pw + 20)]
-                    if mp_crop.size > 0:
-                        km = self.mediapipe_extractor.extract_features(mp_crop)
-                        if km.has_features:
-                            primary_track.blendshapes = {
-                                "smile": km.smile_intensity,
-                                "brow_furrow": km.brow_furrow_intensity,
-                                "brow_raise": km.brow_raise_intensity,
-                                "eye_widen": km.eye_widen_intensity,
-                                "jaw_open": km.jaw_open_intensity,
-                                "eye_blink": round(0.5 * (km.eye_blink_left + km.eye_blink_right), 3),
-                            }
+                    for track in active_tracks[:4]:
+                        px, py, pw, ph = track.bbox
+                        mp_crop = raw_img[max(0, py - 20) : min(raw_h, py + ph + 20), max(0, px - 20) : min(raw_w, px + pw + 20)]
+                        if mp_crop.size > 0:
+                            km = self.mediapipe_extractor.extract_features(mp_crop)
+                            if km.has_features:
+                                track.blendshapes = {
+                                    "smile": km.smile_intensity,
+                                    "brow_furrow": km.brow_furrow_intensity,
+                                    "brow_raise": km.brow_raise_intensity,
+                                    "eye_widen": km.eye_widen_intensity,
+                                    "jaw_open": km.jaw_open_intensity,
+                                    "eye_blink": round(0.5 * (km.eye_blink_left + km.eye_blink_right), 3),
+                                }
                     mp_latencies.append((time.perf_counter() - mp_start) * 1000.0)
 
                 camera_active_tracks[cam_id] = active_tracks

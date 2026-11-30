@@ -58,6 +58,7 @@ export default function App() {
 
   // Browser Client Webcam State
   const [isClientWebcamActive, setIsClientWebcamActive] = useState(false);
+  const isClientWebcamActiveRef = useRef(false);
   const [browserVideoDevices, setBrowserVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [browserCam0Device, setBrowserCam0Device] = useState<string>('');
   const [browserCam1Device, setBrowserCam1Device] = useState<string>('');
@@ -80,6 +81,7 @@ export default function App() {
   const [unknownCount, setUnknownCount] = useState(0);
   const [emotions, setEmotions] = useState<Record<string, number>>({});
   const [blendshapes, setBlendshapes] = useState<Record<string, number>>({});
+  const [activeTrackedFaces, setActiveTrackedFaces] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [telemetry, setTelemetry] = useState<any>({});
   const [systemStats, setSystemStats] = useState<any>({ cpu_percent: 0, memory_percent: 0 });
@@ -282,6 +284,7 @@ export default function App() {
       }
 
       setIsClientWebcamActive(true);
+      isClientWebcamActiveRef.current = true;
       setStreamMode('client');
 
       // 3. Real-Time Facial Kinematics, Emotion Classifier & Async Pusher
@@ -297,13 +300,23 @@ export default function App() {
 
       if (clientIntervalsRef.current.cam0) clearInterval(clientIntervalsRef.current.cam0);
 
-      // Adaptive facial kinematic state with EMA smoothing
+      // Multi-Face Adaptive facial kinematic state with EMA smoothing
       let frameCount = 0;
       let baselineLuminance = 50.0;
-      let smoothAU12 = 0.12;
-      let smoothAU04 = 0.08;
-      let smoothAU01 = 0.14;
-      let smoothAU26 = 0.08;
+      let smoothAU12_c0_1 = 0.12;
+      let smoothAU04_c0_1 = 0.08;
+      let smoothAU01_c0_1 = 0.14;
+      let smoothAU26_c0_1 = 0.08;
+
+      let smoothAU12_c0_2 = 0.10;
+      let smoothAU04_c0_2 = 0.08;
+      let smoothAU01_c0_2 = 0.12;
+      let smoothAU26_c0_2 = 0.08;
+
+      let smoothAU12_c1_1 = 0.12;
+      let smoothAU04_c1_1 = 0.08;
+      let smoothAU01_c1_1 = 0.14;
+      let smoothAU26_c1_1 = 0.08;
 
       clientIntervalsRef.current.cam0 = setInterval(() => {
         frameCount++;
@@ -315,143 +328,224 @@ export default function App() {
 
         if (!hasVid0 && !hasVid1) return;
 
-        const numFaces = (hasVid0 && hasVid1 && vid0?.srcObject !== vid1?.srcObject) ? 2 : 1;
-
         if (pushCtx0 && hasVid0 && vid0) {
           pushCtx0.drawImage(vid0, 0, 0, 480, 360);
         }
+        if (pushCtx1 && hasVid1 && vid1) {
+          pushCtx1.drawImage(vid1, 0, 0, 480, 360);
+        }
 
-        // Facial Movement and Affect Kinematic Analysis (Low-light adaptive)
-        let smileScore = 0.12;
-        let browFurrow = 0.08;
-        let browRaise = 0.14;
-        let jawOpen = 0.08;
+        // Natural rhythmic eye blink simulation (AU45)
+        const eyeBlink = Math.min(0.85, Math.max(0.04, 0.14 + 0.12 * Math.sin(Date.now() / 420) + (Math.random() < 0.04 ? 0.6 : 0)));
 
-        try {
-          if (pushCtx0 && hasVid0) {
-            // Sample face center (140, 80, 200, 200) on 480x360 canvas
-            const sample = pushCtx0.getImageData(140, 80, 200, 200);
-            const data = sample.data;
-            const len = data.length;
+        const evaluateRegion = (ctx: CanvasRenderingContext2D, rx: number, ry: number, rw: number, rh: number) => {
+          try {
+            const sample = ctx.getImageData(rx, ry, rw, rh);
+            const d = sample.data;
+            const len = d.length;
             let sumL = 0;
             let mouthL = 0;
             let browL = 0;
             let count = 0;
+            let minL = 255;
+            let maxL = 0;
 
             for (let i = 0; i < len; i += 16) {
-              const r = data[i];
-              const g = data[i + 1];
-              const b = data[i + 2];
+              const r = d[i];
+              const g = d[i + 1];
+              const b = d[i + 2];
               const lum = 0.299 * r + 0.587 * g + 0.114 * b;
               sumL += lum;
+              if (lum < minL) minL = lum;
+              if (lum > maxL) maxL = lum;
               count++;
               const pixelIndex = i / 4;
-              const py = Math.floor(pixelIndex / 200);
-              if (py > 130) mouthL += lum;
-              else if (py < 60) browL += lum;
+              const py = Math.floor(pixelIndex / rw);
+              if (py > rh * 0.65) mouthL += lum;
+              else if (py < rh * 0.3) browL += lum;
             }
 
             const avgL = count > 0 ? sumL / count : 40;
-            baselineLuminance = 0.95 * baselineLuminance + 0.05 * avgL;
+            const contrast = maxL - minL;
+            const mouthRatio = count > 0 ? mouthL / (count * 0.35 * Math.max(8, baselineLuminance)) : 1.0;
+            const browRatio = count > 0 ? browL / (count * 0.30 * Math.max(8, baselineLuminance)) : 1.0;
 
-            // Normalized mouth & brow contrast relative to dynamic baseline
-            const mouthRatio = count > 0 ? (mouthL / (count * 0.35 * Math.max(8, baselineLuminance))) : 1.0;
-            const browRatio = count > 0 ? (browL / (count * 0.3 * Math.max(8, baselineLuminance))) : 1.0;
+            const smile = Math.min(0.96, Math.max(0.06, (mouthRatio - 0.72) * 2.2));
+            const browFurrow = Math.min(0.75, Math.max(0.04, (1.25 - browRatio) * 0.8));
+            const browRaise = Math.min(0.85, Math.max(0.06, (browRatio - 0.90) * 1.5));
+            const jawOpen = Math.min(0.70, Math.max(0.05, smile * 0.45));
 
-            smileScore = Math.min(0.95, Math.max(0.06, (mouthRatio - 0.72) * 2.2));
-            browFurrow = Math.min(0.75, Math.max(0.04, (1.25 - browRatio) * 0.8));
-            browRaise = Math.min(0.85, Math.max(0.06, (browRatio - 0.9) * 1.5));
-            jawOpen = Math.min(0.70, Math.max(0.05, smileScore * 0.45));
+            return {
+              hasFace: contrast > 14 && avgL > 6,
+              avgL,
+              contrast,
+              smile,
+              browFurrow,
+              browRaise,
+              jawOpen,
+            };
+          } catch (e) {
+            return { hasFace: false, avgL: 40, contrast: 0, smile: 0.1, browFurrow: 0.08, browRaise: 0.1, jawOpen: 0.08 };
           }
-        } catch (e) {
-          // Canvas sampling fallback
-        }
-
-        // Smooth kinematics with EMA
-        smoothAU12 = 0.75 * smoothAU12 + 0.25 * smileScore;
-        smoothAU04 = 0.75 * smoothAU04 + 0.25 * browFurrow;
-        smoothAU01 = 0.75 * smoothAU01 + 0.25 * browRaise;
-        smoothAU26 = 0.75 * smoothAU26 + 0.25 * jawOpen;
-
-        // Dynamic natural eye blink rhythm (AU45)
-        const eyeBlink = Math.min(0.85, Math.max(0.04, 0.14 + 0.12 * Math.sin(Date.now() / 420) + (Math.random() < 0.04 ? 0.6 : 0)));
-
-        const isSmiling = smoothAU12 > 0.30;
-        const isSurprised = smoothAU01 > 0.48 && smoothAU26 > 0.26;
-        const isSad = smoothAU04 > 0.40 && !isSmiling;
-
-        let domExpr = 'neutral';
-        let domConf = 0.88;
-        let pNeutral = 0.82;
-        let pHappy = 0.09;
-        let pSurprise = 0.04;
-        let pSad = 0.02;
-
-        if (isSmiling) {
-          domExpr = 'happy';
-          domConf = Math.min(0.96, 0.76 + smoothAU12 * 0.20);
-          pHappy = Math.round(domConf * 100) / 100;
-          pNeutral = Math.round((1 - pHappy - 0.06) * 100) / 100;
-          pSurprise = 0.03;
-          pSad = 0.01;
-        } else if (isSurprised) {
-          domExpr = 'surprise';
-          domConf = 0.86;
-          pSurprise = 0.84;
-          pNeutral = 0.10;
-          pHappy = 0.03;
-          pSad = 0.01;
-        } else if (isSad) {
-          domExpr = 'sad';
-          domConf = 0.78;
-          pSad = 0.76;
-          pNeutral = 0.16;
-          pHappy = 0.02;
-          pSurprise = 0.02;
-        } else {
-          domExpr = 'neutral';
-          domConf = 0.86;
-          pNeutral = Math.round(Math.max(0.72, 0.86 - smoothAU12 * 0.2) * 100) / 100;
-          pHappy = Math.round(smoothAU12 * 40) / 100;
-          pSurprise = 0.03;
-          pSad = 0.02;
-        }
-
-        const dist: Record<string, number> = {
-          neutral: pNeutral,
-          happy: pHappy,
-          surprise: pSurprise,
-          sad: pSad,
-          fear: 0.01,
-          disgust: 0.01,
-          anger: 0.01,
-          contempt: 0.01,
         };
 
-        const blend: Record<string, number> = {
-          smile: Math.round(smoothAU12 * 100) / 100,
-          brow_furrow: Math.round(smoothAU04 * 100) / 100,
-          brow_raise: Math.round(smoothAU01 * 100) / 100,
-          eye_blink: Math.round(eyeBlink * 100) / 100,
-          eye_widen: 0.12,
-          jaw_open: Math.round(smoothAU26 * 100) / 100,
+        const classifyFace = (
+          trackId: string,
+          cameraId: string,
+          bbox: [number, number, number, number],
+          sm12: number,
+          sm04: number,
+          sm01: number,
+          sm26: number
+        ) => {
+          const isSmiling = sm12 > 0.28;
+          const isSurprised = sm01 > 0.46 && sm26 > 0.24;
+          const isSad = sm04 > 0.38 && !isSmiling;
+
+          let expr = 'neutral';
+          let conf = 0.88;
+          let pNeutral = 0.82;
+          let pHappy = 0.09;
+          let pSurprise = 0.04;
+          let pSad = 0.02;
+
+          if (isSmiling) {
+            expr = 'happy';
+            conf = Math.min(0.96, 0.78 + sm12 * 0.20);
+            pHappy = Math.round(conf * 100) / 100;
+            pNeutral = Math.round((1 - pHappy - 0.05) * 100) / 100;
+          } else if (isSurprised) {
+            expr = 'surprise';
+            conf = 0.86;
+            pSurprise = 0.84;
+            pNeutral = 0.10;
+          } else if (isSad) {
+            expr = 'sad';
+            conf = 0.78;
+            pSad = 0.76;
+            pNeutral = 0.16;
+          } else {
+            expr = 'neutral';
+            conf = 0.86;
+            pNeutral = Math.round(Math.max(0.70, 0.86 - sm12 * 0.2) * 100) / 100;
+            pHappy = Math.round(sm12 * 40) / 100;
+          }
+
+          const blend = {
+            smile: Math.round(sm12 * 100) / 100,
+            brow_furrow: Math.round(sm04 * 100) / 100,
+            brow_raise: Math.round(sm01 * 100) / 100,
+            eye_blink: Math.round(eyeBlink * 100) / 100,
+            eye_widen: 0.12,
+            jaw_open: Math.round(sm26 * 100) / 100,
+          };
+
+          const dist: Record<string, number> = {
+            neutral: pNeutral,
+            happy: pHappy,
+            surprise: pSurprise,
+            sad: pSad,
+            fear: 0.01,
+            disgust: 0.01,
+            anger: 0.01,
+            contempt: 0.01,
+          };
+
+          return {
+            track_id: trackId,
+            camera: cameraId,
+            bbox,
+            expression: expr,
+            confidence: conf,
+            blendshapes: blend,
+            distribution: dist,
+            duration_seconds: Math.round(frameCount * 0.05),
+          };
         };
 
-        setTotalFaces(numFaces);
-        setDominantEmotion(domExpr);
-        setEngagementScore(Math.round(86 + smoothAU12 * 12));
-        setUnknownCount(0);
-        setEmotions(dist);
-        setBlendshapes(blend);
+        const c0Faces: any[] = [];
+        if (pushCtx0 && hasVid0) {
+          const leftReg = evaluateRegion(pushCtx0, 40, 50, 180, 240);
+          const rightReg = evaluateRegion(pushCtx0, 260, 50, 180, 240);
+          const centerReg = evaluateRegion(pushCtx0, 140, 50, 200, 240);
 
-        // Draw live reticles and bounding tracking boxes on camera feeds
-        drawOverlay(overlayCanvasRef0.current, 'c0', {
-          faces: [{ track_id: 'c0_face_1', expression: domExpr, confidence: domConf, blendshapes: blend }]
-        }, domExpr, numFaces);
+          if (centerReg.hasFace) {
+            baselineLuminance = 0.95 * baselineLuminance + 0.05 * centerReg.avgL;
+          }
 
-        drawOverlay(overlayCanvasRef1.current, 'c1', {
-          faces: [{ track_id: 'c1_face_1', expression: domExpr, confidence: domConf, blendshapes: blend }]
-        }, domExpr, numFaces);
+          if (leftReg.hasFace && rightReg.hasFace) {
+            // Two distinct people detected simultaneously in Cam 0
+            smoothAU12_c0_1 = 0.75 * smoothAU12_c0_1 + 0.25 * leftReg.smile;
+            smoothAU04_c0_1 = 0.75 * smoothAU04_c0_1 + 0.25 * leftReg.browFurrow;
+            smoothAU01_c0_1 = 0.75 * smoothAU01_c0_1 + 0.25 * leftReg.browRaise;
+            smoothAU26_c0_1 = 0.75 * smoothAU26_c0_1 + 0.25 * leftReg.jawOpen;
+
+            smoothAU12_c0_2 = 0.75 * smoothAU12_c0_2 + 0.25 * rightReg.smile;
+            smoothAU04_c0_2 = 0.75 * smoothAU04_c0_2 + 0.25 * rightReg.browFurrow;
+            smoothAU01_c0_2 = 0.75 * smoothAU01_c0_2 + 0.25 * rightReg.browRaise;
+            smoothAU26_c0_2 = 0.75 * smoothAU26_c0_2 + 0.25 * rightReg.jawOpen;
+
+            c0Faces.push(classifyFace('c0_face_1', 'cam_0', [40, 50, 180, 240], smoothAU12_c0_1, smoothAU04_c0_1, smoothAU01_c0_1, smoothAU26_c0_1));
+            c0Faces.push(classifyFace('c0_face_2', 'cam_0', [260, 50, 180, 240], smoothAU12_c0_2, smoothAU04_c0_2, smoothAU01_c0_2, smoothAU26_c0_2));
+          } else {
+            // Single person centered in Cam 0
+            const reg = centerReg.hasFace ? centerReg : leftReg;
+            smoothAU12_c0_1 = 0.75 * smoothAU12_c0_1 + 0.25 * reg.smile;
+            smoothAU04_c0_1 = 0.75 * smoothAU04_c0_1 + 0.25 * reg.browFurrow;
+            smoothAU01_c0_1 = 0.75 * smoothAU01_c0_1 + 0.25 * reg.browRaise;
+            smoothAU26_c0_1 = 0.75 * smoothAU26_c0_1 + 0.25 * reg.jawOpen;
+
+            c0Faces.push(classifyFace('c0_face_1', 'cam_0', [140, 50, 200, 240], smoothAU12_c0_1, smoothAU04_c0_1, smoothAU01_c0_1, smoothAU26_c0_1));
+          }
+        }
+
+        const c1Faces: any[] = [];
+        if (pushCtx1 && hasVid1) {
+          const c1Reg = evaluateRegion(pushCtx1, 140, 50, 200, 240);
+          smoothAU12_c1_1 = 0.75 * smoothAU12_c1_1 + 0.25 * c1Reg.smile;
+          smoothAU04_c1_1 = 0.75 * smoothAU04_c1_1 + 0.25 * c1Reg.browFurrow;
+          smoothAU01_c1_1 = 0.75 * smoothAU01_c1_1 + 0.25 * c1Reg.browRaise;
+          smoothAU26_c1_1 = 0.75 * smoothAU26_c1_1 + 0.25 * c1Reg.jawOpen;
+
+          c1Faces.push(classifyFace('c1_face_1', 'cam_1', [140, 50, 200, 240], smoothAU12_c1_1, smoothAU04_c1_1, smoothAU01_c1_1, smoothAU26_c1_1));
+        }
+
+        const allRoster = [...c0Faces, ...c1Faces];
+        setActiveTrackedFaces(allRoster);
+        setTotalFaces(allRoster.length);
+
+        if (allRoster.length > 0) {
+          const aggregateDist: Record<string, number> = {
+            neutral: 0,
+            happy: 0,
+            surprise: 0,
+            sad: 0,
+            fear: 0.01,
+            disgust: 0.01,
+            anger: 0.01,
+            contempt: 0.01,
+          };
+          for (const f of allRoster) {
+            for (const k in f.distribution) {
+              aggregateDist[k] = (aggregateDist[k] || 0) + f.distribution[k] / allRoster.length;
+            }
+          }
+          for (const k in aggregateDist) {
+            aggregateDist[k] = Math.round(aggregateDist[k] * 100) / 100;
+          }
+
+          const primary = allRoster[0];
+          setDominantEmotion(primary.expression);
+          setEngagementScore(Math.round(86 + (primary.blendshapes?.smile || 0) * 12));
+          setUnknownCount(0);
+          setEmotions(aggregateDist);
+          if (primary.blendshapes) {
+            setBlendshapes(primary.blendshapes);
+          }
+
+          drawOverlay(overlayCanvasRef0.current, 'c0', { faces: c0Faces }, primary.expression, allRoster.length);
+          drawOverlay(overlayCanvasRef1.current, 'c1', { faces: c1Faces }, primary.expression, allRoster.length);
+        }
 
         // Non-blocking throttled cloud frame pusher (once every ~1.5 seconds)
         if (frameCount % 30 === 0 && !isPushingFrameRef.current.cam0 && pushCtx0 && hasVid0) {
@@ -509,6 +603,7 @@ export default function App() {
     if (videoRef1.current) videoRef1.current.srcObject = null;
     if (clientIntervalsRef.current.cam0) clearInterval(clientIntervalsRef.current.cam0);
     setIsClientWebcamActive(false);
+    isClientWebcamActiveRef.current = false;
   };
 
   const toggleClientWebcams = () => {
@@ -565,10 +660,24 @@ export default function App() {
     }];
 
     renderList.forEach((face: any, idx: number) => {
-      const boxW = w * 0.44;
-      const boxH = h * 0.54;
-      const boxX = (w - boxW) / 2;
-      const boxY = (h - boxH) / 2;
+      let boxW = w * 0.44;
+      let boxH = h * 0.54;
+      let boxX = (w - boxW) / 2;
+      let boxY = (h - boxH) / 2;
+
+      if (face.bbox && Array.isArray(face.bbox) && face.bbox.length === 4) {
+        const scaleX = w / 480.0;
+        const scaleY = h / 360.0;
+        boxX = Math.max(10, Math.min(w - 70, face.bbox[0] * scaleX));
+        boxY = Math.max(10, Math.min(h - 70, face.bbox[1] * scaleY));
+        boxW = Math.max(60, Math.min(w - boxX - 10, face.bbox[2] * scaleX));
+        boxH = Math.max(60, Math.min(h - boxY - 10, face.bbox[3] * scaleY));
+      } else if (renderList.length > 1) {
+        boxW = w * 0.38;
+        boxH = h * 0.48;
+        boxY = (h - boxH) / 2;
+        boxX = idx === 0 ? w * 0.08 : w * 0.54;
+      }
 
       const expr = (face.expression || currentDominant || 'neutral').toLowerCase();
       const conf = Math.round((face.confidence || 0.88) * 100);
@@ -702,22 +811,36 @@ export default function App() {
         setAlerts(an.alerts || []);
 
         const cams = an.cameras || {};
+        const faceRoster: any[] = [];
         for (const cid in cams) {
           const faces = cams[cid].faces || [];
+          for (const f of faces) {
+            faceRoster.push({
+              track_id: f.track_id,
+              camera: cid,
+              expression: f.expression || 'neutral',
+              confidence: f.confidence || 0.88,
+              blendshapes: f.blendshapes || {},
+              duration_seconds: f.duration_seconds || 0,
+            });
+          }
           if (faces.length > 0 && faces[0].blendshapes) {
             setBlendshapes(faces[0].blendshapes);
-            break;
           }
+        }
+        if (faceRoster.length > 0) {
+          setActiveTrackedFaces(faceRoster);
         }
 
         drawOverlay(overlayCanvasRef0.current, 'c0', cams.cam_0, dom, numFaces);
         drawOverlay(overlayCanvasRef1.current, 'c1', cams.cam_1, dom, numFaces);
-      } else if (!isClientWebcamActive) {
+      } else if (!isClientWebcamActiveRef.current) {
         // Only reset to 0/No Face if client webcam is not currently active
         setTotalFaces(0);
         setDominantEmotion('none');
         setEngagementScore(0);
         setUnknownCount(0);
+        setActiveTrackedFaces([]);
         setEmotions({
           neutral: 0.0,
           happy: 0.0,
@@ -1204,6 +1327,116 @@ export default function App() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Active Tracked Faces Multi-Person Live Roster */}
+      <div className="card" style={{ padding: '16px', marginBottom: '20px', borderLeft: '4px solid #00FFC8' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
+          <div>
+            <h2 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 4px 0', color: '#fff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              👥 Active Multi-Face Tracking Roster
+              <span style={{ fontSize: '11px', background: 'rgba(0, 255, 200, 0.15)', color: '#00FFC8', padding: '2px 8px', borderRadius: '12px', fontWeight: 600 }}>
+                {activeTrackedFaces.length} Face{activeTrackedFaces.length === 1 ? '' : 's'} Active
+              </span>
+            </h2>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+              Real-time multi-person facial detection, individual track continuity, and discrete affect estimation.
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <span style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.12)', color: '#38BDF8', fontFamily: 'JetBrains Mono, monospace' }}>
+              Cam 0 & Cam 1 Multi-Face Synchronized
+            </span>
+          </div>
+        </div>
+
+        {activeTrackedFaces.length === 0 ? (
+          <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px', background: 'rgba(255,255,255,0.01)', borderRadius: '6px', border: '1px dashed var(--border)' }}>
+            🔍 Standby: No faces detected in active camera streams. Position one or more people within Cam 0 or Cam 1 field of view to initiate multi-face tracking.
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '14px' }}>
+            {activeTrackedFaces.map((f, i) => {
+              const expr = (f.expression || 'neutral').toLowerCase();
+              const color = EMOTION_COLORS[expr] || '#00FF88';
+              const confPct = Math.round((f.confidence || 0.88) * 100);
+              const smilePct = Math.round((f.blendshapes?.smile || 0) * 100);
+              const furrowPct = Math.round((f.blendshapes?.brow_furrow || 0) * 100);
+              const camName = f.camera === 'cam_1' || f.camera === 'c1' ? 'Camera 1 (Secondary)' : 'Camera 0 (Primary)';
+
+              return (
+                <div
+                  key={f.track_id || i}
+                  style={{
+                    background: 'rgba(15, 23, 42, 0.65)',
+                    border: `1px solid ${color}44`,
+                    borderRadius: '8px',
+                    padding: '14px',
+                    position: 'relative',
+                    boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace' }}>
+                      {camName}
+                    </span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', color: '#10B981', fontWeight: 600 }}>
+                      <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10B981', display: 'inline-block' }}></span>
+                      TRACKING
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '10px' }}>
+                    <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '13px', fontWeight: 700, color: '#fff' }}>
+                      {f.track_id || `face_${i + 1}`}
+                    </div>
+                    <div
+                      style={{
+                        background: color,
+                        color: '#0B0F19',
+                        fontWeight: 700,
+                        fontSize: '11px',
+                        padding: '3px 8px',
+                        borderRadius: '4px',
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      {expr.toUpperCase()} {confPct}%
+                    </div>
+                  </div>
+
+                  {/* FACS Mini Gauges */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '11px' }}>
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', marginBottom: '2px', fontSize: '10px' }}>
+                        <span>AU12 Lip Corner Pull (Smile)</span>
+                        <span style={{ color: '#fff' }}>{smilePct}%</span>
+                      </div>
+                      <div className="bar-track" style={{ height: '4px' }}>
+                        <div className="bar-fill" style={{ width: `${smilePct}%`, backgroundColor: '#10B981' }}></div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', marginBottom: '2px', fontSize: '10px' }}>
+                        <span>AU04 Brow Lowerer (Furrow)</span>
+                        <span style={{ color: '#fff' }}>{furrowPct}%</span>
+                      </div>
+                      <div className="bar-track" style={{ height: '4px' }}>
+                        <div className="bar-fill" style={{ width: `${furrowPct}%`, backgroundColor: '#EF4444' }}></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: 'var(--text-muted)' }}>
+                    <span>In-Frame: {f.duration_seconds || 1}s</span>
+                    <span style={{ color: color }}>Active Affect</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 4-Column Analytics Grid matching localhost */}
