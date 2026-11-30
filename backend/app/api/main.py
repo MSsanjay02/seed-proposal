@@ -930,18 +930,28 @@ def index_dashboard():
         canvas.height = 480;
         const ctx = canvas.getContext("2d");
 
+        let isPushing = false;
         clientWebcamInterval = setInterval(async () => {{
-          if (!clientWebcamStream || video.readyState < 2) return;
-          ctx.drawImage(video, 0, 0, 640, 480);
-          const b64 = canvas.toDataURL("image/jpeg", 0.65);
+          if (isPushing || !clientWebcamStream || video.readyState < 2) return;
+          isPushing = true;
           try {{
+            ctx.drawImage(video, 0, 0, 640, 480);
+            const b64 = canvas.toDataURL("image/jpeg", 0.55);
             await fetch("/api/cameras/push_frame", {{
               method: "POST",
               headers: {{ "Content-Type": "application/json" }},
               body: JSON.stringify({{ camera_id: "cam_0", image_base64: b64 }})
             }});
+            await fetch("/api/cameras/push_frame", {{
+              method: "POST",
+              headers: {{ "Content-Type": "application/json" }},
+              body: JSON.stringify({{ camera_id: "cam_1", image_base64: b64 }})
+            }});
           }} catch (e) {{}}
-        }}, 80);
+          finally {{
+            isPushing = false;
+          }}
+        }}, 100);
       }} catch (err) {{
         alert("Webcam access error: " + err.message);
       }}

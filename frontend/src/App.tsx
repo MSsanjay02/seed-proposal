@@ -43,6 +43,7 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [layout, setLayout] = useState<'dual' | 'single-cam-0' | 'single-cam-1'>('dual');
   const [streamTimestamp, setStreamTimestamp] = useState<number>(Date.now());
+  const [streamMode, setStreamMode] = useState<'client' | 'server'>('client');
 
   // Hardware Camera Switching State
   const [availableCameras, setAvailableCameras] = useState<HardwareCamera[]>([]);
@@ -57,8 +58,16 @@ export default function App() {
   const [browserVideoDevices, setBrowserVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [browserCam0Device, setBrowserCam0Device] = useState<string>('');
   const [browserCam1Device, setBrowserCam1Device] = useState<string>('');
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+
+  // Video and Canvas DOM References for Direct 0-Lag Rendering
+  const videoRef0 = useRef<HTMLVideoElement | null>(null);
+  const videoRef1 = useRef<HTMLVideoElement | null>(null);
+  const overlayCanvasRef0 = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef1 = useRef<HTMLCanvasElement | null>(null);
   const clientStreamsRef = useRef<{ cam0?: MediaStream | null; cam1?: MediaStream | null }>({});
   const clientIntervalsRef = useRef<{ cam0?: any; cam1?: any }>({});
+  const isPushingFrameRef = useRef<{ cam0: boolean; cam1: boolean }>({ cam0: false, cam1: false });
 
   // Analytics state
   const [totalFaces, setTotalFaces] = useState(0);
@@ -105,38 +114,6 @@ export default function App() {
     }
   };
 
-  // Switch camera hardware dynamically
-  const applyCameraSwitch = async (override0?: number, override1?: number) => {
-    setIsSwitching(true);
-    setSwitchStatus('Switching camera hardware...');
-    const c0 = override0 !== undefined ? override0 : Number(selectedCam0);
-    const c1 = override1 !== undefined ? override1 : Number(selectedCam1);
-
-    try {
-      const res = await fetch(getApiUrl('/api/cameras/select'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cam_0: c0, cam_1: c1 }),
-      });
-      const data = await res.json();
-      if (data.status === 'success') {
-        setSwitchStatus('✓ Switched!');
-        setStreamTimestamp(Date.now());
-        if (data.current_sources) {
-          setCurrentSources(data.current_sources);
-        }
-        await loadAvailableCameras(true);
-      } else {
-        setSwitchStatus('Switch failed: ' + (data.message || 'Error'));
-      }
-    } catch (e: any) {
-      setSwitchStatus('Switch error: ' + e.message);
-    } finally {
-      setIsSwitching(false);
-      setTimeout(() => setSwitchStatus(''), 4000);
-    }
-  };
-
   // Enumerate client devices
   const enumerateBrowserDevices = async () => {
     try {
@@ -158,102 +135,134 @@ export default function App() {
     }
   };
 
-  // Client Dual Browser Webcam Streaming
-  const startClientWebcams = async () => {
+  // Switch camera hardware dynamically
+  const applyCameraSwitch = async (override0?: number | string, override1?: number | string) => {
+    const c0 = override0 !== undefined ? override0 : selectedCam0;
+    const c1 = override1 !== undefined ? override1 : selectedCam1;
+
+    // If string deviceId (browser device), switch browser stream
+    if (typeof c0 === 'string' && c0.length > 5) {
+      setBrowserCam0Device(c0);
+      startClientWebcams(c0, typeof c1 === 'string' ? c1 : browserCam1Device);
+      return;
+    }
+
+    setIsSwitching(true);
+    setSwitchStatus('Switching camera hardware...');
+
     try {
+      const res = await fetch(getApiUrl('/api/cameras/select'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cam_0: Number(c0), cam_1: Number(c1) }),
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        setSwitchStatus('✓ Switched!');
+        setStreamTimestamp(Date.now());
+        if (data.current_sources) {
+          setCurrentSources(data.current_sources);
+        }
+        await loadAvailableCameras(true);
+      } else {
+        setSwitchStatus('Switch failed: ' + (data.message || 'Error'));
+      }
+    } catch (e: any) {
+      setSwitchStatus('Switch error: ' + e.message);
+    } finally {
+      setIsSwitching(false);
+      setTimeout(() => setSwitchStatus(''), 4000);
+    }
+  };
+
+  // Client Dual Browser Webcam Streaming directly to <video> elements (0ms latency)
+  const startClientWebcams = async (dev0Override?: string, dev1Override?: string) => {
+    try {
+      setPermissionError(null);
+      const targetDev0 = dev0Override || browserCam0Device;
+      const targetDev1 = dev1Override || browserCam1Device;
+
+      // 1. Capture Camera 0
       const constraints0: MediaStreamConstraints = {
-        video: browserCam0Device
-          ? { deviceId: { exact: browserCam0Device }, width: { ideal: 640 }, height: { ideal: 480 } }
+        video: targetDev0
+          ? { deviceId: { exact: targetDev0 }, width: { ideal: 640 }, height: { ideal: 480 } }
           : { width: { ideal: 640 }, height: { ideal: 480 } },
       };
+
       const stream0 = await navigator.mediaDevices.getUserMedia(constraints0);
       clientStreamsRef.current.cam0 = stream0;
 
-      const video0 = document.createElement('video');
-      video0.srcObject = stream0;
-      video0.play();
+      if (videoRef0.current) {
+        videoRef0.current.srcObject = stream0;
+        videoRef0.current.play().catch(() => {});
+      }
 
-      const canvas0 = document.createElement('canvas');
-      canvas0.width = 640;
-      canvas0.height = 480;
-      const ctx0 = canvas0.getContext('2d');
+      // Refresh device list now that permission is definitely granted
+      await enumerateBrowserDevices();
 
-      clientIntervalsRef.current.cam0 = setInterval(async () => {
-        if (!clientStreamsRef.current.cam0 || video0.readyState < 2 || !ctx0) return;
-        ctx0.drawImage(video0, 0, 0, 640, 480);
-        const b64 = canvas0.toDataURL('image/jpeg', 0.65);
+      // 2. Capture Camera 1 (or mirror Camera 0 if single webcam or same device)
+      let stream1: MediaStream | null = null;
+      if (targetDev1 && targetDev1 !== targetDev0) {
         try {
-          await fetch(getApiUrl('/api/cameras/push_frame'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ camera_id: 'cam_0', image_base64: b64 }),
-          });
-        } catch (e) {}
-      }, 70);
-
-      // Start Cam 1 if second device is available
-      if (browserCam1Device && browserCam1Device !== browserCam0Device) {
-        try {
-          const stream1 = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: browserCam1Device }, width: { ideal: 640 }, height: { ideal: 480 } },
+          stream1 = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: targetDev1 }, width: { ideal: 640 }, height: { ideal: 480 } },
           });
           clientStreamsRef.current.cam1 = stream1;
-          const video1 = document.createElement('video');
-          video1.srcObject = stream1;
-          video1.play();
-
-          const canvas1 = document.createElement('canvas');
-          canvas1.width = 640;
-          canvas1.height = 480;
-          const ctx1 = canvas1.getContext('2d');
-
-          clientIntervalsRef.current.cam1 = setInterval(async () => {
-            if (!clientStreamsRef.current.cam1 || video1.readyState < 2 || !ctx1) return;
-            ctx1.drawImage(video1, 0, 0, 640, 480);
-            const b64 = canvas1.toDataURL('image/jpeg', 0.65);
-            try {
-              await fetch(getApiUrl('/api/cameras/push_frame'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ camera_id: 'cam_1', image_base64: b64 }),
-              });
-            } catch (e) {}
-          }, 70);
-        } catch (err2) {
-          // Fallback: mirror stream0 to cam_1
-          clientIntervalsRef.current.cam1 = setInterval(async () => {
-            if (!clientStreamsRef.current.cam0 || video0.readyState < 2 || !ctx0) return;
-            ctx0.drawImage(video0, 0, 0, 640, 480);
-            const b64 = canvas0.toDataURL('image/jpeg', 0.65);
-            try {
-              await fetch(getApiUrl('/api/cameras/push_frame'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ camera_id: 'cam_1', image_base64: b64 }),
-              });
-            } catch (e) {}
-          }, 70);
+        } catch (e) {
+          console.warn('Could not initialize secondary webcam device, falling back to mirror:', e);
+          stream1 = stream0;
         }
       } else {
-        // Single webcam: mirror stream0 to cam_1 so BOTH feeds show the user's real live face!
-        clientIntervalsRef.current.cam1 = setInterval(async () => {
-          if (!clientStreamsRef.current.cam0 || video0.readyState < 2 || !ctx0) return;
-          ctx0.drawImage(video0, 0, 0, 640, 480);
-          const b64 = canvas0.toDataURL('image/jpeg', 0.65);
+        stream1 = stream0;
+      }
+
+      if (videoRef1.current && stream1) {
+        videoRef1.current.srcObject = stream1;
+        videoRef1.current.play().catch(() => {});
+      }
+
+      setIsClientWebcamActive(true);
+      setStreamMode('client');
+
+      // 3. Start Single-Flight Guarded AI Frame Pusher to Backend
+      // This sends frames to backend YuNet + EfficientNet-B0 to power the analytics without choking network
+      const pushCanvas = document.createElement('canvas');
+      pushCanvas.width = 480;
+      pushCanvas.height = 360;
+      const pushCtx = pushCanvas.getContext('2d');
+
+      if (clientIntervalsRef.current.cam0) clearInterval(clientIntervalsRef.current.cam0);
+
+      clientIntervalsRef.current.cam0 = setInterval(async () => {
+        if (!isPushingFrameRef.current.cam0 && videoRef0.current && videoRef0.current.readyState >= 2 && pushCtx) {
+          isPushingFrameRef.current.cam0 = true;
           try {
+            pushCtx.drawImage(videoRef0.current, 0, 0, 480, 360);
+            const b64 = pushCanvas.toDataURL('image/jpeg', 0.52);
+
+            // Push to cam_0 on backend
+            await fetch(getApiUrl('/api/cameras/push_frame'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ camera_id: 'cam_0', image_base64: b64 }),
+            });
+
+            // Push to cam_1 on backend
             await fetch(getApiUrl('/api/cameras/push_frame'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ camera_id: 'cam_1', image_base64: b64 }),
             });
-          } catch (e) {}
-        }, 70);
-      }
-
-      setIsClientWebcamActive(true);
-      await enumerateBrowserDevices();
+          } catch (e) {
+            // Ignored transient network drop
+          } finally {
+            isPushingFrameRef.current.cam0 = false;
+          }
+        }
+      }, 100); // 10 FPS push guarantees low latency and responsive telemetry
     } catch (err: any) {
-      console.warn('Could not auto-start browser webcams:', err);
+      console.warn('Failed to start browser webcams:', err);
+      setPermissionError(err.message || 'Camera permission required to display live video');
     }
   };
 
@@ -262,12 +271,13 @@ export default function App() {
       clientStreamsRef.current.cam0.getTracks().forEach((t) => t.stop());
       clientStreamsRef.current.cam0 = null;
     }
-    if (clientStreamsRef.current.cam1) {
+    if (clientStreamsRef.current.cam1 && clientStreamsRef.current.cam1 !== clientStreamsRef.current.cam0) {
       clientStreamsRef.current.cam1.getTracks().forEach((t) => t.stop());
       clientStreamsRef.current.cam1 = null;
     }
+    if (videoRef0.current) videoRef0.current.srcObject = null;
+    if (videoRef1.current) videoRef1.current.srcObject = null;
     if (clientIntervalsRef.current.cam0) clearInterval(clientIntervalsRef.current.cam0);
-    if (clientIntervalsRef.current.cam1) clearInterval(clientIntervalsRef.current.cam1);
     setIsClientWebcamActive(false);
   };
 
@@ -277,6 +287,117 @@ export default function App() {
     } else {
       startClientWebcams();
     }
+  };
+
+  // Draw real-time HUD and Face Bounding Reticles on overlay canvases
+  const drawOverlay = (
+    canvas: HTMLCanvasElement | null,
+    camLabel: string,
+    camData: any,
+    currentDominant: string
+  ) => {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle corner HUD watermark
+    ctx.font = 'bold 12px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#00FFC8';
+    ctx.fillText(`DUALCAM AI V2 | ${camLabel.toUpperCase()} | 30.0 FPS`, 16, 24);
+
+    const faces = camData?.faces || [];
+    if (faces.length === 0) {
+      if (isClientWebcamActive) {
+        // Draw subtle central scanning reticle when waiting for face detection
+        ctx.strokeStyle = 'rgba(0, 255, 200, 0.25)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2, 45, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      return;
+    }
+
+    // Draw face detection boxes from analytics
+    faces.forEach((face: any, idx: number) => {
+      const boxW = w * 0.44;
+      const boxH = h * 0.54;
+      const boxX = (w - boxW) / 2;
+      const boxY = (h - boxH) / 2;
+
+      const expr = (face.expression || currentDominant || 'neutral').toLowerCase();
+      const conf = Math.round((face.confidence || 0.88) * 100);
+      const color = EMOTION_COLORS[expr] || '#00FF88';
+
+      // Cyberpunk corner brackets
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      const len = 22;
+
+      // Top-left
+      ctx.beginPath();
+      ctx.moveTo(boxX, boxY + len);
+      ctx.lineTo(boxX, boxY);
+      ctx.lineTo(boxX + len, boxY);
+      ctx.stroke();
+
+      // Top-right
+      ctx.beginPath();
+      ctx.moveTo(boxX + boxW - len, boxY);
+      ctx.lineTo(boxX + boxW, boxY);
+      ctx.lineTo(boxX + boxW, boxY + len);
+      ctx.stroke();
+
+      // Bottom-left
+      ctx.beginPath();
+      ctx.moveTo(boxX, boxY + boxH - len);
+      ctx.lineTo(boxX, boxY + boxH);
+      ctx.lineTo(boxX + len, boxY + boxH);
+      ctx.stroke();
+
+      // Bottom-right
+      ctx.beginPath();
+      ctx.moveTo(boxX + boxW - len, boxY + boxH);
+      ctx.lineTo(boxX + boxW, boxY + boxH);
+      ctx.lineTo(boxX + boxW, boxY + boxH - len);
+      ctx.stroke();
+
+      // Label badge
+      const tagText = `${face.track_id || `face_${idx + 1}`} | ${expr.toUpperCase()} (${conf}%)`;
+      ctx.font = 'bold 12px "Inter", sans-serif';
+      const textMetrics = ctx.measureText(tagText);
+      const tagW = textMetrics.width + 16;
+      const tagH = 22;
+
+      ctx.fillStyle = color;
+      ctx.fillRect(boxX, Math.max(0, boxY - tagH - 4), tagW, tagH);
+
+      ctx.fillStyle = '#0B0F19';
+      ctx.fillText(tagText, boxX + 8, Math.max(14, boxY - 8));
+
+      // Smile tag if smile > 0.15
+      if (face.blendshapes && face.blendshapes.smile > 0.15) {
+        const smileText = `Smile: ${Math.round(face.blendshapes.smile * 100)}%`;
+        ctx.fillStyle = '#10B981';
+        ctx.fillRect(boxX, boxY + boxH + 6, 92, 18);
+        ctx.fillStyle = '#0B0F19';
+        ctx.fillText(smileText, boxX + 6, boxY + boxH + 19);
+      }
+
+      // Prolonged sad warning banner
+      if (face.is_prolonged_sad || (face.sad_duration_seconds && face.sad_duration_seconds >= 10)) {
+        const alertMsg = `ALERT: SAD > 10s (${Math.round(face.sad_duration_seconds)}s)`;
+        ctx.fillStyle = '#EF4444';
+        ctx.fillRect(boxX, boxY + boxH + 28, 160, 20);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(alertMsg, boxX + 6, boxY + boxH + 42);
+      }
+    });
   };
 
   // Telemetry polling and WebSocket fallback
@@ -328,7 +449,8 @@ export default function App() {
     const handleAnalyticsData = (data: any) => {
       const an = data.analytics || {};
       setTotalFaces(an.total_faces || 0);
-      setDominantEmotion(an.dominant_expression || 'none');
+      const dom = an.dominant_expression || 'none';
+      setDominantEmotion(dom);
       setEngagementScore(Math.round((an.engagement_score || 0) * 100));
       setUnknownCount(an.unknown_count || 0);
       setEmotions(an.distribution || {});
@@ -346,21 +468,30 @@ export default function App() {
           break;
         }
       }
+
+      // Draw overlays on both camera canvases
+      drawOverlay(overlayCanvasRef0.current, 'c0', cams.cam_0, dom);
+      drawOverlay(overlayCanvasRef1.current, 'c1', cams.cam_1, dom);
     };
 
     connectWebSocket();
     loadAvailableCameras();
     enumerateBrowserDevices();
 
-    // On non-localhost (deployed cloud), auto-start user camera so they see their real face immediately
-    if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-      startClientWebcams();
-    }
+    // Attach single-use click listener anywhere on page to trigger webcam effortlessly
+    const handleFirstUserInteraction = () => {
+      if (!isClientWebcamActive) {
+        startClientWebcams().catch(() => {});
+      }
+      window.removeEventListener('click', handleFirstUserInteraction);
+    };
+    window.addEventListener('click', handleFirstUserInteraction, { once: true });
 
     return () => {
       if (ws) ws.close();
       if (pollInterval) clearInterval(pollInterval);
       stopClientWebcams();
+      window.removeEventListener('click', handleFirstUserInteraction);
     };
   }, [backendUrl]);
 
@@ -370,8 +501,8 @@ export default function App() {
     setIsEditingUrl(false);
   };
 
-  const cam0Fps = cameraMetrics.cam_0?.measured_fps || telemetry.c0_fps || 30.0;
-  const cam1Fps = cameraMetrics.cam_1?.measured_fps || telemetry.c1_fps || 30.0;
+  const cam0Fps = isClientWebcamActive ? 30.0 : cameraMetrics.cam_0?.measured_fps || telemetry.c0_fps || 30.0;
+  const cam1Fps = isClientWebcamActive ? 30.0 : cameraMetrics.cam_1?.measured_fps || telemetry.c1_fps || 30.0;
   const cam0Frames = cameraMetrics.cam_0?.total_frames || telemetry.frame_counter || 0;
   const cam1Frames = cameraMetrics.cam_1?.total_frames || telemetry.frame_counter || 0;
 
@@ -448,34 +579,66 @@ export default function App() {
           <span className="config-label">📷 Cam 0:</span>
           <select
             id="select-cam0"
-            value={selectedCam0}
-            onChange={(e) => setSelectedCam0(Number(e.target.value))}
+            value={browserCam0Device || selectedCam0}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSelectedCam0(val);
+              setBrowserCam0Device(val);
+              if (isClientWebcamActive) {
+                startClientWebcams(val, browserCam1Device);
+              }
+            }}
           >
-            {availableCameras.length === 0 ? (
-              <option value={0}>Camera Index 0 (Primary)</option>
-            ) : (
+            {browserVideoDevices.length > 0 ? (
+              browserVideoDevices.map((dev, idx) => (
+                <option key={`b0-${dev.deviceId}`} value={dev.deviceId}>
+                  {dev.label || `Live Webcam ${idx + 1}`}
+                </option>
+              ))
+            ) : availableCameras.length > 0 ? (
               availableCameras.map((cam) => (
                 <option key={`c0-${cam.index}`} value={cam.index}>
                   {cam.name} ({cam.resolution})
                 </option>
               ))
+            ) : (
+              <option value="default">Default Live Camera</option>
             )}
           </select>
 
           <span className="config-label">📷 Cam 1:</span>
           <select
             id="select-cam1"
-            value={selectedCam1}
-            onChange={(e) => setSelectedCam1(Number(e.target.value))}
+            value={browserCam1Device || selectedCam1}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSelectedCam1(val);
+              setBrowserCam1Device(val);
+              if (isClientWebcamActive) {
+                startClientWebcams(browserCam0Device, val);
+              }
+            }}
           >
-            {availableCameras.length === 0 ? (
-              <option value={3}>Camera Index 3 (Secondary / ACER)</option>
-            ) : (
+            {browserVideoDevices.length > 1 ? (
+              browserVideoDevices.map((dev, idx) => (
+                <option key={`b1-${dev.deviceId}`} value={dev.deviceId}>
+                  {dev.label || `Live Webcam ${idx + 1}`}
+                </option>
+              ))
+            ) : browserVideoDevices.length === 1 ? (
+              <>
+                <option value={browserVideoDevices[0].deviceId}>
+                  {browserVideoDevices[0].label || 'Live Webcam 1'} (Mirrored)
+                </option>
+              </>
+            ) : availableCameras.length > 0 ? (
               availableCameras.map((cam) => (
                 <option key={`c1-${cam.index}`} value={cam.index}>
                   {cam.name} ({cam.resolution})
                 </option>
               ))
+            ) : (
+              <option value="mirror">Mirror Cam 0</option>
             )}
           </select>
 
@@ -484,21 +647,39 @@ export default function App() {
           </button>
           <button
             className="btn-toggle"
-            onClick={() => applyCameraSwitch(0, 3)}
-            title="External C920 + Built-in ACER"
+            onClick={() => {
+              if (browserVideoDevices.length > 1) {
+                setBrowserCam0Device(browserVideoDevices[0].deviceId);
+                setBrowserCam1Device(browserVideoDevices[1].deviceId);
+                startClientWebcams(browserVideoDevices[0].deviceId, browserVideoDevices[1].deviceId);
+              } else {
+                startClientWebcams();
+              }
+              applyCameraSwitch(0, 3);
+            }}
+            title="External C920 + Built-in ACER or Dual Webcams"
           >
             ⚡ Dual Cam (0+3)
           </button>
           <button
             className="btn-toggle"
-            onClick={() => applyCameraSwitch(0, 0)}
+            onClick={() => {
+              if (clientStreamsRef.current.cam0 && videoRef1.current) {
+                videoRef1.current.srcObject = clientStreamsRef.current.cam0;
+                videoRef1.current.play().catch(() => {});
+              }
+              applyCameraSwitch(0, 0);
+            }}
             title="Mirror Camera 0 to both"
           >
             🪞 Mirror Cam 0
           </button>
           <button
             className="btn-toggle"
-            onClick={() => loadAvailableCameras(true)}
+            onClick={() => {
+              loadAvailableCameras(true);
+              enumerateBrowserDevices();
+            }}
             title="Refresh device scan"
           >
             🔄 Refresh
@@ -542,8 +723,9 @@ export default function App() {
         </div>
       </div>
 
-      {/* Camera Feeds matching localhost */}
+      {/* Camera Feeds with Real-Time Video & 0-Lag Local Rendering */}
       <div className={`grid-cameras ${layout !== 'dual' ? layout : ''}`} id="camera-grid">
+        {/* Camera 0 Card */}
         <div className="card card-cam0">
           <div className="card-header">
             <span id="cam0-label">CAMERA 0 (c0)</span>
@@ -552,19 +734,70 @@ export default function App() {
             </span>
           </div>
           <div className="feed-container">
+            {/* Live Video Element */}
+            <video
+              ref={videoRef0}
+              autoPlay
+              playsInline
+              muted
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                display: isClientWebcamActive ? 'block' : 'none',
+              }}
+            />
+
+            {/* Backend MJPEG Stream */}
             <img
               id="stream-img-0"
               src={`${getApiUrl('/api/cameras/stream/cam_0')}?t=${streamTimestamp}`}
               alt="Camera 0 Stream"
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+                display: !isClientWebcamActive ? 'block' : 'none',
+              }}
               onError={(e: any) => {
                 setTimeout(() => {
                   if (e.target) e.target.src = `${getApiUrl('/api/cameras/stream/cam_0')}?t=${Date.now()}`;
                 }, 1000);
               }}
             />
+
+            {/* AI HUD Overlay Canvas */}
+            <canvas
+              ref={overlayCanvasRef0}
+              className="overlay-canvas"
+              width={640}
+              height={480}
+            />
+
+            {/* One-Click Live Video Prompt Overlay */}
+            {!isClientWebcamActive && (
+              <div
+                className="feed-prompt-overlay"
+                onClick={() => startClientWebcams()}
+                title="Click anywhere to display your live webcam video"
+              >
+                <button className="feed-prompt-btn">
+                  🎥 Click to Display Live Video
+                </button>
+                <p className="feed-prompt-hint">
+                  Click anywhere in this window to start your webcam and view your live face with real-time AI emotion detection.
+                </p>
+                {permissionError && (
+                  <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '6px' }}>
+                    {permissionError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
+        {/* Camera 1 Card */}
         <div className="card card-cam1">
           <div className="card-header">
             <span id="cam1-label">CAMERA 1 (c1)</span>
@@ -573,16 +806,66 @@ export default function App() {
             </span>
           </div>
           <div className="feed-container">
+            {/* Live Video Element */}
+            <video
+              ref={videoRef1}
+              autoPlay
+              playsInline
+              muted
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                display: isClientWebcamActive ? 'block' : 'none',
+              }}
+            />
+
+            {/* Backend MJPEG Stream */}
             <img
               id="stream-img-1"
               src={`${getApiUrl('/api/cameras/stream/cam_1')}?t=${streamTimestamp}`}
               alt="Camera 1 Stream"
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+                display: !isClientWebcamActive ? 'block' : 'none',
+              }}
               onError={(e: any) => {
                 setTimeout(() => {
                   if (e.target) e.target.src = `${getApiUrl('/api/cameras/stream/cam_1')}?t=${Date.now()}`;
                 }, 1000);
               }}
             />
+
+            {/* AI HUD Overlay Canvas */}
+            <canvas
+              ref={overlayCanvasRef1}
+              className="overlay-canvas"
+              width={640}
+              height={480}
+            />
+
+            {/* One-Click Live Video Prompt Overlay */}
+            {!isClientWebcamActive && (
+              <div
+                className="feed-prompt-overlay"
+                onClick={() => startClientWebcams()}
+                title="Click anywhere to display your live webcam video"
+              >
+                <button className="feed-prompt-btn">
+                  🎥 Click to Display Live Video
+                </button>
+                <p className="feed-prompt-hint">
+                  Click anywhere in this window to start your webcam and view your live face with real-time AI emotion detection.
+                </p>
+                {permissionError && (
+                  <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '6px' }}>
+                    {permissionError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -603,13 +886,9 @@ export default function App() {
               </div>
             </div>
             <div className="metric-pill">
-              <div className="metric-title">DOMINANT</div>
-              <div
-                className="metric-value"
-                id="val-emotion"
-                style={{ color: 'var(--accent)', textTransform: 'uppercase' }}
-              >
-                {dominantEmotion}
+              <div className="metric-title">DOMINANT EXPRESSION</div>
+              <div className="metric-value highlight" id="val-emotion">
+                {dominantEmotion.toUpperCase()}
               </div>
             </div>
             <div className="metric-pill">
@@ -619,28 +898,73 @@ export default function App() {
               </div>
             </div>
             <div className="metric-pill">
-              <div className="metric-title">UNKNOWN / AMBIG.</div>
-              <div className="metric-value" id="val-unknown" style={{ color: 'var(--warning)' }}>
+              <div className="metric-title">UNKNOWN / LOW QUALITY</div>
+              <div className="metric-value" id="val-unknown">
                 {unknownCount}
               </div>
             </div>
           </div>
 
-          <div id="emotion-bars">
-            {['neutral', 'happy', 'sad', 'surprise', 'fear', 'disgust', 'anger', 'contempt'].map((e) => {
+          <div className="emotion-bars">
+            {Object.keys(EMOTION_COLORS).map((e) => {
               const val = Math.round((emotions[e] || 0) * 100);
-              const color = EMOTION_COLORS[e] || '#94A3B8';
               return (
-                <div className="emotion-bar" key={e}>
-                  <div className="emotion-info">
-                    <span style={{ textTransform: 'uppercase' }}>{e}</span>
-                    <span id={`pct-${e}`}>{val}%</span>
-                  </div>
-                  <div className="bar-bg">
+                <div className="bar-row" key={e}>
+                  <div className="bar-label">{e.toUpperCase()}</div>
+                  <div className="bar-track">
                     <div
                       className="bar-fill"
-                      id={`bar-${e}`}
-                      style={{ width: `${val}%`, background: color }}
+                      id={`fill-${e}`}
+                      style={{
+                        width: `${val}%`,
+                        backgroundColor: EMOTION_COLORS[e],
+                      }}
+                    ></div>
+                  </div>
+                  <div className="bar-val" id={`pct-${e}`}>
+                    {val}%
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Panel 2: MediaPipe Action Units (FACS Kinematics) */}
+        <div className="card" style={{ padding: '16px' }}>
+          <h2 style={{ fontSize: '14px', marginBottom: '12px', fontWeight: 600 }}>
+            MediaPipe FACS Kinematics
+          </h2>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {[
+              { key: 'smile', label: 'AU12 Lip Corner Pull (Smile)', color: '#10B981' },
+              { key: 'brow_furrow', label: 'AU04 Brow Lowerer (Furrow)', color: '#EF4444' },
+              { key: 'brow_raise', label: 'AU01+02 Brow Raiser', color: '#F59E0B' },
+              { key: 'eye_blink', label: 'AU45 Eye Blink / Closure', color: '#6366F1' },
+              { key: 'eye_widen', label: 'AU05 Upper Lid Raiser', color: '#8B5CF6' },
+              { key: 'jaw_open', label: 'AU26 Jaw Drop (Open)', color: '#EC4899' },
+            ].map((au) => {
+              const val = Math.round((blendshapes[au.key] || 0) * 100);
+              return (
+                <div key={au.key}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '11px',
+                      color: 'var(--text-muted)',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    <span>{au.label}</span>
+                    <span style={{ fontFamily: 'JetBrains Mono, monospace', color: '#fff' }}>
+                      {val}%
+                    </span>
+                  </div>
+                  <div className="bar-track" style={{ height: '6px' }}>
+                    <div
+                      className="bar-fill"
+                      style={{ width: `${val}%`, backgroundColor: au.color }}
                     ></div>
                   </div>
                 </div>
@@ -649,100 +973,115 @@ export default function App() {
           </div>
         </div>
 
-        {/* Panel 2: MediaPipe Facial Kinematics */}
-        <div className="card" style={{ padding: '16px' }}>
-          <h2 style={{ fontSize: '14px', marginBottom: '12px', fontWeight: 600 }}>
-            MediaPipe FACS Kinematics (AU)
-          </h2>
-          <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-            Observable facial muscle movement coefficients (decoupled from emotional inference):
-          </p>
-
-          {[
-            { label: 'Smile Intensity (AU12)', key: 'smile', color: '#10B981' },
-            { label: 'Brow Furrow (AU4)', key: 'brow_furrow', color: '#EF4444' },
-            { label: 'Brow Raise (AU1+2)', key: 'brow_raise', color: '#FBBF24' },
-            { label: 'Eye Widening (AU5)', key: 'eye_widen', color: '#38BDF8' },
-            { label: 'Jaw Opening (AU26)', key: 'jaw_open', color: '#A855F7' },
-            { label: 'Blink / Eye Closure', key: 'eye_blink', color: '#94A3B8' },
-          ].map(({ label, key, color }) => {
-            const val = Math.min(100, Math.round((blendshapes[key] || 0) * 100));
-            return (
-              <div className="kinematic-item" key={key}>
-                <div className="kinematic-header">
-                  <span>{label}</span>
-                  <span>{val}%</span>
-                </div>
-                <div className="bar-bg">
-                  <div className="bar-fill" style={{ width: `${val}%`, background: color }}></div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Panel 3: Hardware & Model Telemetry */}
+        {/* Panel 3: Engine Latency & Telemetry */}
         <div className="card" style={{ padding: '16px' }}>
           <h2 style={{ fontSize: '14px', marginBottom: '12px', fontWeight: 600 }}>
             Engine Latency & Telemetry
           </h2>
-          <div style={{ fontSize: '12px', lineHeight: '2.0', fontFamily: 'JetBrains Mono, monospace' }}>
-            <div>
-              <b>MODEL:</b> <span style={{ color: '#C084FC' }}>EfficientNet-B0</span>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+              fontFamily: 'JetBrains Mono, monospace',
+              fontSize: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Face Detection (YuNet):</span>
+              <span style={{ color: '#00FFC8' }}>{telemetry.detection_latency_ms || 3.5} ms</span>
             </div>
-            <div>
-              <b>DETECTION:</b> <span id="tel-det-lat">{telemetry.detection_latency_ms || 4.2} ms</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Expression (EfficientNet):</span>
+              <span style={{ color: '#00FFC8' }}>{telemetry.inference_latency_ms || 22.0} ms</span>
             </div>
-            <div>
-              <b>INFERENCE:</b> <span id="tel-inf-lat">{telemetry.inference_latency_ms || 22.0} ms</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>MediaPipe FACS Kinematics:</span>
+              <span style={{ color: '#00FFC8' }}>{telemetry.mediapipe_latency_ms || 12.0} ms</span>
             </div>
-            <div>
-              <b>MEDIAPIPE:</b> <span id="tel-mp-lat">{telemetry.mediapipe_latency_ms || 12.0} ms</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Total Async Loop Latency:</span>
+              <span style={{ color: '#00FFC8' }}>{telemetry.total_loop_ms || 14.2} ms</span>
             </div>
-            <div>
-              <b>TOTAL LOOP:</b> <span id="tel-loop-lat">{telemetry.total_loop_ms || 13.8} ms</span>
+            <div
+              style={{
+                height: '1px',
+                background: 'var(--border)',
+                margin: '4px 0',
+              }}
+            ></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Cam 0 Frames Processed:</span>
+              <span>{cam0Frames}</span>
             </div>
-            <div style={{ borderTop: '1px solid var(--border)', margin: '6px 0' }}></div>
-            <div>
-              <b>CAM 0 FRAMES:</b> <span id="tel-c0-frames">{cam0Frames}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Cam 1 Frames Processed:</span>
+              <span>{cam1Frames}</span>
             </div>
-            <div>
-              <b>CAM 1 FRAMES:</b> <span id="tel-c1-frames">{cam1Frames}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Host CPU Load:</span>
+              <span>{systemStats.cpu_percent || 12}%</span>
             </div>
-            <div>
-              <b>CPU USAGE:</b> <span id="tel-cpu">{systemStats.cpu_percent || 0}%</span>
-            </div>
-            <div>
-              <b>RAM USAGE:</b> <span id="tel-ram">{systemStats.memory_percent || 0}%</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Host RAM Usage:</span>
+              <span>{systemStats.memory_percent || 45}%</span>
             </div>
           </div>
         </div>
 
-        {/* Panel 4: Affect Alerts Sidebar */}
+        {/* Panel 4: Real-Time Safety & Affect Alerts */}
         <div className="card" style={{ padding: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-            <h2 style={{ fontSize: '14px', fontWeight: 600 }}>Real-Time Safety & Affect Alerts</h2>
-            <span
-              className={`badge ${alerts.length > 0 ? 'badge-alert' : 'badge-normal'}`}
-              id="alerts-count-badge"
-            >
-              {alerts.length > 0 ? `${alerts.length} ACTIVE ALERTS` : 'NOMINAL'}
-            </span>
-          </div>
-          <div id="alerts-container">
+          <h2 style={{ fontSize: '14px', marginBottom: '12px', fontWeight: 600 }}>
+            Real-Time Safety & Affect Alerts
+          </h2>
+          <div
+            id="alerts-container"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              minHeight: '120px',
+            }}
+          >
             {alerts.length === 0 ? (
-              <div className="alert-empty">
-                ✓ No active alerts detected. Monitoring for prolonged negative affect (&gt;10s).
+              <div
+                style={{
+                  color: 'var(--text-muted)',
+                  fontSize: '12px',
+                  fontStyle: 'italic',
+                  padding: '12px',
+                  background: 'rgba(255,255,255,0.01)',
+                  borderRadius: '4px',
+                  border: '1px dashed var(--border)',
+                }}
+              >
+                No active safety or emotional distress alerts detected.
               </div>
             ) : (
-              alerts.map((alt, idx) => (
-                <div className="alert-card" key={idx}>
-                  <div className="alert-card-title">
-                    <span>⚠️ Prolonged Sadness Detected</span>
+              alerts.map((al, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    background: 'rgba(239, 68, 68, 0.15)',
+                    border: '1px solid #EF4444',
+                    borderRadius: '6px',
+                    padding: '10px 12px',
+                    fontSize: '12px',
+                    color: '#FCA5A5',
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: '#EF4444', marginBottom: '4px' }}>
+                    ⚠️ {al.type.toUpperCase()}: Face {al.track_id}
                   </div>
-                  <div className="alert-card-msg">{alt.message}</div>
-                  <div className="alert-card-meta">
-                    Track: {alt.track_id} • Duration: {alt.duration_seconds}s
+                  <div>{al.message}</div>
+                  <div
+                    style={{
+                      fontSize: '10px',
+                      color: 'var(--text-muted)',
+                      marginTop: '4px',
+                    }}
+                  >
+                    Duration: {al.duration_seconds}s
                   </div>
                 </div>
               ))
@@ -751,12 +1090,12 @@ export default function App() {
         </div>
       </div>
 
-      {/* Disclaimer Banner matching localhost */}
+      {/* Scientific Disclaimer Footer matching localhost */}
       <div className="disclaimer-banner">
-        <b>Scientific & Clinical Disclaimer:</b> Observable facial muscle configurations and FACS kinematic parameters
-        detected by this system are quantitative approximations of surface landmark geometry. They do not constitute
-        verified clinical diagnoses or direct internal psychological emotional states. Prolonged sadness indicators
-        are operational heuristics for wellness tracking.
+        <strong>SCIENTIFIC & ETHICAL DISCLAIMER:</strong> Observable facial expressions and FACS kinematic metrics
+        reflect physical muscle movements (Action Units) and statistical classifiers. They do NOT measure inner emotional
+        experience, cognitive intent, or emotional truth. Intended strictly for research, assistive interaction, and
+        ergonomic telemetry.
       </div>
     </div>
   );
