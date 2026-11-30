@@ -30,10 +30,13 @@ interface HardwareCamera {
 
 export default function App() {
   const [backendUrl, setBackendUrl] = useState<string>(() => {
-    return (
-      localStorage.getItem('dualcam_backend_url') ||
-      (window.location.hostname === 'localhost' ? 'http://127.0.0.1:8000' : '')
-    );
+    const saved = localStorage.getItem('dualcam_backend_url');
+    if (saved) return saved;
+    if ((import.meta as any).env?.VITE_BACKEND_URL) return (import.meta as any).env.VITE_BACKEND_URL;
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      return 'http://127.0.0.1:8000';
+    }
+    return 'https://dualcam-ai-backend.onrender.com';
   });
   const [isEditingUrl, setIsEditingUrl] = useState(false);
   const [tempUrl, setTempUrl] = useState(backendUrl);
@@ -310,8 +313,34 @@ export default function App() {
             } catch (e) {}
           }, 70);
         } catch (err2) {
-          console.warn('Could not open second browser camera simultaneously:', err2);
+          console.warn('Could not open second browser camera simultaneously, mirroring primary:', err2);
+          clientIntervalsRef.current.cam1 = setInterval(async () => {
+            if (!clientStreamsRef.current.cam0 || video0.readyState < 2 || !ctx0) return;
+            ctx0.drawImage(video0, 0, 0, 640, 480);
+            const b64 = canvas0.toDataURL('image/jpeg', 0.65);
+            try {
+              await fetch(getApiUrl('/api/cameras/push_frame'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ camera_id: 'cam_1', image_base64: b64 }),
+              });
+            } catch (e) {}
+          }, 70);
         }
+      } else {
+        // Single browser webcam: mirror stream0 to cam_1 so BOTH feeds reflect user live face!
+        clientIntervalsRef.current.cam1 = setInterval(async () => {
+          if (!clientStreamsRef.current.cam0 || video0.readyState < 2 || !ctx0) return;
+          ctx0.drawImage(video0, 0, 0, 640, 480);
+          const b64 = canvas0.toDataURL('image/jpeg', 0.65);
+          try {
+            await fetch(getApiUrl('/api/cameras/push_frame'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ camera_id: 'cam_1', image_base64: b64 }),
+            });
+          } catch (e) {}
+        }, 70);
       }
 
       setIsClientWebcamActive(true);
@@ -388,6 +417,33 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="max-w-[1600px] mx-auto px-4 sm:px-6 pt-5">
+        {/* Cloud Deployment Active Banner */}
+        {window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && !isClientWebcamActive && (
+          <div className="mb-5 bg-gradient-to-r from-sky-950/70 to-emerald-950/70 border border-sky-500/40 rounded-xl p-3.5 flex items-center justify-between flex-wrap gap-3 shadow-lg">
+            <div className="flex items-center gap-3">
+              <span className="text-2xl">🌐</span>
+              <div>
+                <div className="text-xs font-bold text-white flex items-center gap-2">
+                  Cloud Deployment Active (Vercel + Render)
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-mono">
+                    ONLINE
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#94A3B8]">
+                  To access your laptop/device webcams on this deployed site, click{' '}
+                  <strong className="text-emerald-400">Stream Browser Webcams</strong>. Both cameras will stream your real live face!
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={toggleClientWebcams}
+              className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shadow-md flex items-center gap-1.5"
+            >
+              🎥 Stream Browser Webcams
+            </button>
+          </div>
+        )}
+
         {/* Hardware Camera Selector & Control Bar */}
         <section className="mb-5 bg-[#131B2E] border border-[#1E293B] rounded-xl p-4 shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-[#1E293B]/70 mb-3">

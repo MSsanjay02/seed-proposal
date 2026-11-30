@@ -6,14 +6,6 @@
   "cleanUrls": true,
   "rewrites": [
     {
-      "source": "/api/:match*",
-      "destination": "https://YOUR-RENDER-SERVICE.onrender.com/api/:match*"
-    },
-    {
-      "source": "/ws/:match*",
-      "destination": "https://YOUR-RENDER-SERVICE.onrender.com/ws/:match*"
-    },
-    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
