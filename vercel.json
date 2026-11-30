@@ -1,15 +1,14 @@
 {
   "version": 2,
-  "public": true,
   "cleanUrls": true,
   "rewrites": [
     {
       "source": "/api/:match*",
-      "destination": "https://dualcam-ai-backend.onrender.com/api/:match*"
+      "destination": "https://YOUR-RENDER-SERVICE.onrender.com/api/:match*"
     },
     {
       "source": "/ws/:match*",
-      "destination": "https://dualcam-ai-backend.onrender.com/ws/:match*"
+      "destination": "https://YOUR-RENDER-SERVICE.onrender.com/ws/:match*"
     },
     {
       "source": "/(.*)",
