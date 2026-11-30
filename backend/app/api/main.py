@@ -171,6 +171,8 @@ class ClientFrameRequest(BaseModel):
 def push_client_frame(req: ClientFrameRequest) -> Dict[str, Any]:
     """Allows browser clients (e.g. deployed on Vercel) to push real webcam frames to the cloud backend."""
     import base64
+    import numpy as np
+    import cv2
     try:
         pipeline = PipelineService.get_instance()
         data = req.image_base64
