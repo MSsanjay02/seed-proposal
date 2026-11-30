@@ -122,13 +122,15 @@ class CameraManager:
             logger.info(f"Registered camera adapter: {cam_id} ({type(adapter).__name__})")
 
     @staticmethod
-    def scan_hardware_cameras(max_devices: int = 5) -> List[Dict[str, Any]]:
+    def scan_hardware_cameras(max_devices: int = 5, active_indices: Optional[set] = None) -> List[Dict[str, Any]]:
         """
         Scans all accessible hardware camera devices on the laptop and retrieves
         their index/path, friendly name, and default resolution.
+        Preserves active indices to prevent DirectShow device lock collisions.
         """
         is_windows = PlatformDetector.is_windows()
         available = []
+        active_set = active_indices or set()
 
         # Get device friendly names if on Windows
         friendly_names = []
@@ -150,6 +152,21 @@ class CameraManager:
         backend = cv2.CAP_DSHOW if is_windows else cv2.CAP_V4L2
 
         for idx in range(max_devices):
+            name = friendly_names[idx] if idx < len(friendly_names) else f"Camera #{idx}"
+
+            # If index is currently active in this process, DirectShow cannot open a second handle
+            if idx in active_set:
+                available.append(
+                    {
+                        "index": idx,
+                        "name": f"{name} (Index {idx}) [Active]",
+                        "device_path": f"/dev/video{idx}" if not is_windows else f"index:{idx}",
+                        "resolution": "1280x720",
+                        "fps": 30.0,
+                    }
+                )
+                continue
+
             cap = cv2.VideoCapture(idx, backend)
             if not cap.isOpened() and backend != cv2.CAP_ANY:
                 cap = cv2.VideoCapture(idx, cv2.CAP_ANY)
@@ -160,8 +177,6 @@ class CameraManager:
                 fps = round(cap.get(cv2.CAP_PROP_FPS), 1)
                 cap.release()
 
-                # Pick friendly name if available
-                name = friendly_names[idx] if idx < len(friendly_names) else f"Camera #{idx}"
                 available.append(
                     {
                         "index": idx,

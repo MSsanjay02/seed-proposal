@@ -90,9 +90,13 @@ def get_health() -> Dict[str, Any]:
 @app.get("/api/cameras/available")
 def get_available_cameras() -> Dict[str, Any]:
     """Scans and returns physical camera hardware devices detected on the machine."""
-    available = CameraManager.scan_hardware_cameras(max_devices=5)
     pipeline = PipelineService.get_instance()
     current_sources = pipeline.camera_manager.get_current_sources()
+    active_indices = {
+        int(s) for s in current_sources.values()
+        if isinstance(s, (int, str)) and str(s).isdigit()
+    }
+    available = CameraManager.scan_hardware_cameras(max_devices=5, active_indices=active_indices)
     return {
         "available_cameras": available,
         "current_sources": current_sources,
